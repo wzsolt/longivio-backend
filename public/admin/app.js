@@ -48,7 +48,7 @@ function barChart(rows, series, { height = 170, fmtY = (v) => fmt.format(v), lab
       svg += `<rect x="${x}" y="${y(acc + v)}" width="${w}" height="${y(acc) - y(acc + v)}" rx="2" fill="var(${s.color})"><title>${esc(r.day)}: ${esc(s.name)} ${esc(fmtY(v))}</title></rect>`;
       acc += v;
     });
-    if (rows.length <= 16 || i % Math.ceil(rows.length / 8) === 0) svg += `<text x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${esc(r.day.slice(5))}</text>`;
+    if (rows.length <= 8 || i % Math.ceil(rows.length / 7) === 0) svg += `<text x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${esc(r.day.slice(5))}</text>`;
   });
   return svg + '</svg>' + `<div class="legend">${series.map((s) => `<span><i style="background:var(${s.color})"></i>${esc(s.name)}</span>`).join('')}</div>`;
 }
@@ -63,7 +63,7 @@ function lineChart(rows, key, { height = 170, fmtY, label = 'grafikon' } = {}) {
   for (const f of [0, 0.5, 1]) svg += `<line class="ax" x1="${L}" x2="${W - R}" y1="${y(max * f)}" y2="${y(max * f)}"/><text x="${L - 4}" y="${y(max * f) + 3}" text-anchor="end">${esc(fmtY(max * f))}</text>`;
   svg += `<polyline fill="none" stroke="var(--c1)" stroke-width="2" points="${rows.map((r, i) => `${x(i)},${y(r[key] || 0)}`).join(' ')}"/>`;
   rows.forEach((r, i) => { svg += `<circle cx="${x(i)}" cy="${y(r[key] || 0)}" r="2.5" fill="var(--c1)"><title>${esc(r.day)}: ${esc(fmtY(r[key] || 0))}</title></circle>`; });
-  rows.forEach((r, i) => { if (rows.length <= 16 || i % Math.ceil(rows.length / 8) === 0) svg += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${esc(r.day.slice(5))}</text>`; });
+  rows.forEach((r, i) => { if (rows.length <= 8 || i % Math.ceil(rows.length / 7) === 0) svg += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${esc(r.day.slice(5))}</text>`; });
   return svg + '</svg>';
 }
 
