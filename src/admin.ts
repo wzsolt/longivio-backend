@@ -1,0 +1,284 @@
+import type { Env, ProviderRow } from './types.ts';
+import { decryptSecret, encryptSecret } from './crypto.ts';
+import { verifyAdmin } from './auth.ts';
+import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts';
+import { audit, getSetting, setSetting } from './settings.ts';
+import { errorJson, json } from './util.ts';
+
+const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days'];
+const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+
+export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: FetchFn): Promise<Response> {
+  const who = await verifyAdmin(req, env);
+  if (!who) return errorJson(401, 'unauthorized', 'nincs jogosultság');
+  const path = url.pathname.replace(/^\/admin\/api/, '');
+  const seg = path.split('/').filter(Boolean);
+  const method = req.method;
+  const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await req.json().catch(() => ({})) as any : {};
+  const db = env.DB;
+
+  try {
+    if (path === '/me') return json({ email: who });
+
+    if (path === '/overview') return overview(env, Math.min(parseInt(url.searchParams.get('days') ?? '30', 10) || 30, 365));
+
+    // --- Szolgáltatók ---
+    if (seg[0] === 'providers') {
+      if (method === 'GET' && seg.length === 1) {
+        const r = await db.prepare('SELECT * FROM providers ORDER BY rowid').all<ProviderRow>();
+        return json(r.results.map(({ key_enc, ...p }) => ({ ...p, has_key: !!key_enc })));
+      }
+      if (method === 'POST' && seg.length === 1) {
+        const id = String(body.id ?? '').toLowerCase();
+        if (!/^[a-z0-9_-]{2,32}$/.test(id) || !body.name || !/^https:\/\//.test(body.base_url ?? '')) return errorJson(400, 'bad_input', 'érvénytelen adatok (id, név, https alap-URL)');
+        await db.prepare("INSERT INTO providers (id, kind, name, base_url, enabled, updated_at) VALUES (?, 'compat', ?, ?, 0, ?)")
+          .bind(id, String(body.name), String(body.base_url), Date.now()).run();
+        await audit(env, who, 'provider.create', { id });
+        return json({ ok: true });
+      }
+      const id = seg[1]!;
+      if (method === 'PUT' && seg.length === 2) {
+        await db.prepare('UPDATE providers SET enabled = COALESCE(?, enabled), name = COALESCE(?, name), base_url = COALESCE(?, base_url), updated_at = ? WHERE id = ?')
+          .bind(body.enabled == null ? null : (body.enabled ? 1 : 0), body.name ?? null, body.base_url ?? null, Date.now(), id).run();
+        await audit(env, who, 'provider.update', { id, enabled: body.enabled });
+        return json({ ok: true });
+      }
+      if (seg[2] === 'key' && method === 'PUT') {
+        const key = String(body.key ?? '').trim();
+        if (key.length < 8) return errorJson(400, 'bad_key', 'túl rövid kulcs');
+        await db.prepare("UPDATE providers SET key_enc = ?, key_last4 = ?, status = 'ok', status_detail = NULL, updated_at = ? WHERE id = ?")
+          .bind(await encryptSecret(key, env.MASTER_KEY), key.slice(-4), Date.now(), id).run();
+        await audit(env, who, 'provider.key.set', { id }); // a kulcs értéke nem kerül a naplóba
+        return json({ ok: true });
+      }
+      if (seg[2] === 'key' && method === 'DELETE') {
+        await db.prepare("UPDATE providers SET key_enc = NULL, key_last4 = NULL, enabled = 0, updated_at = ? WHERE id = ?").bind(Date.now(), id).run();
+        await audit(env, who, 'provider.key.delete', { id });
+        return json({ ok: true });
+      }
+      if (seg[2] === 'test' && method === 'POST') return testProvider(env, id, fetchFn);
+      if (seg[2] === 'reset' && method === 'POST') {
+        await db.prepare("UPDATE providers SET status = 'ok', status_detail = NULL WHERE id = ?").bind(id).run();
+        await audit(env, who, 'provider.reset', { id });
+        return json({ ok: true });
+      }
+    }
+
+    // --- Modellek ---
+    if (seg[0] === 'models') {
+      if (method === 'GET') {
+        const r = await db.prepare('SELECT m.*, p.name AS provider_name FROM models m JOIN providers p ON p.id = m.provider_id ORDER BY p.rowid, m.id').all();
+        return json(r.results);
+      }
+      if (method === 'POST' && seg.length === 1) {
+        if (!body.provider_id || !body.model) return errorJson(400, 'bad_input', 'provider_id és model kell');
+        await db.prepare('INSERT INTO models (provider_id, model, label, price_in, price_out) VALUES (?, ?, ?, ?, ?)')
+          .bind(body.provider_id, String(body.model).trim(), body.label ?? null, num(body.price_in), num(body.price_out)).run();
+        await audit(env, who, 'model.create', { provider: body.provider_id, model: body.model });
+        return json({ ok: true });
+      }
+      const id = parseInt(seg[1] ?? '', 10);
+      if (method === 'PUT' && seg.length === 2) {
+        await db.prepare('UPDATE models SET label = COALESCE(?, label), price_in = COALESCE(?, price_in), price_out = COALESCE(?, price_out), status = COALESCE(?, status) WHERE id = ?')
+          .bind(body.label ?? null, body.price_in ?? null, body.price_out ?? null, ['ok', 'disabled'].includes(body.status) ? body.status : null, id).run();
+        await audit(env, who, 'model.update', { id });
+        return json({ ok: true });
+      }
+      if (seg[2] === 'reset' && method === 'POST') {
+        await db.prepare("UPDATE models SET status = 'ok', status_detail = NULL WHERE id = ?").bind(id).run();
+        await audit(env, who, 'model.reset', { id });
+        return json({ ok: true });
+      }
+      if (method === 'DELETE' && seg.length === 2) {
+        await db.batch([db.prepare('DELETE FROM routes WHERE model_id = ?').bind(id), db.prepare('DELETE FROM models WHERE id = ?').bind(id)]);
+        await audit(env, who, 'model.delete', { id });
+        return json({ ok: true });
+      }
+    }
+
+    // --- Feladatok és útvonalak ---
+    if (seg[0] === 'tasks') {
+      if (method === 'GET') {
+        const t = await db.prepare('SELECT * FROM tasks ORDER BY rowid').all<any>();
+        const r = await db.prepare('SELECT task_id, position, model_id FROM routes ORDER BY task_id, position').all<any>();
+        return json(t.results.map((x) => ({ ...x, routes: r.results.filter((y) => y.task_id === x.id).map((y) => y.model_id) })));
+      }
+      const id = seg[1]!;
+      if (method === 'PUT' && seg.length === 2) {
+        if (body.schema_json) { try { JSON.parse(body.schema_json); } catch { return errorJson(400, 'bad_schema', 'a séma nem érvényes JSON'); } }
+        await db.prepare(`UPDATE tasks SET system_prompt = COALESCE(?, system_prompt), schema_json = COALESCE(?, schema_json),
+            max_output_tokens = COALESCE(?, max_output_tokens), max_input_chars = COALESCE(?, max_input_chars),
+            temperature = ?, cache_recipes = COALESCE(?, cache_recipes) WHERE id = ?`)
+          .bind(body.system_prompt ?? null, body.schema_json ?? null, body.max_output_tokens ?? null, body.max_input_chars ?? null,
+            body.temperature ?? null, body.cache_recipes == null ? null : (body.cache_recipes ? 1 : 0), id).run();
+        await audit(env, who, 'task.update', { id });
+        return json({ ok: true });
+      }
+      if (seg[2] === 'routes' && method === 'PUT') {
+        const ids: number[] = (Array.isArray(body.model_ids) ? body.model_ids : []).map(Number).filter(Number.isInteger);
+        await db.batch([
+          db.prepare('DELETE FROM routes WHERE task_id = ?').bind(id),
+          ...ids.map((m, i) => db.prepare('INSERT INTO routes (task_id, position, model_id) VALUES (?, ?, ?)').bind(id, i, m)),
+        ]);
+        await audit(env, who, 'task.routes', { id, model_ids: ids });
+        return json({ ok: true });
+      }
+    }
+
+    // --- Csomagok, limitek, termékek ---
+    if (path === '/plans' && method === 'GET') {
+      const p = await db.prepare('SELECT * FROM plans ORDER BY rowid').all();
+      const l = await db.prepare('SELECT * FROM limits').all();
+      return json({ plans: p.results, limits: l.results });
+    }
+    if (seg[0] === 'plans' && method === 'PUT' && seg.length === 2) {
+      await db.prepare('UPDATE plans SET ai_enabled = COALESCE(?, ai_enabled), label = COALESCE(?, label) WHERE id = ?')
+        .bind(body.ai_enabled == null ? null : (body.ai_enabled ? 1 : 0), body.label ?? null, seg[1]).run();
+      await audit(env, who, 'plan.update', { id: seg[1], ai_enabled: body.ai_enabled });
+      return json({ ok: true });
+    }
+    if (path === '/limits' && method === 'PUT') {
+      const v = Math.max(0, Math.min(1000, Math.floor(num(body.per_week))));
+      await db.prepare('INSERT INTO limits (plan_id, task_id, per_week) VALUES (?, ?, ?) ON CONFLICT(plan_id, task_id) DO UPDATE SET per_week = excluded.per_week')
+        .bind(body.plan_id, body.task_id, v).run();
+      await audit(env, who, 'limit.set', { plan: body.plan_id, task: body.task_id, per_week: v });
+      return json({ ok: true });
+    }
+    if (seg[0] === 'products') {
+      if (method === 'GET') return json((await db.prepare('SELECT * FROM products ORDER BY product_id').all()).results);
+      if (method === 'PUT') {
+        if (!body.product_id || !['subscription', 'credit_pack'].includes(body.kind)) return errorJson(400, 'bad_input', 'érvénytelen termék');
+        await db.prepare(`INSERT INTO products (product_id, kind, plan_id, credits, enabled) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(product_id) DO UPDATE SET kind = excluded.kind, plan_id = excluded.plan_id, credits = excluded.credits, enabled = excluded.enabled`)
+          .bind(body.product_id, body.kind, body.kind === 'subscription' ? body.plan_id ?? null : null,
+            body.kind === 'credit_pack' ? Math.max(0, Math.floor(num(body.credits))) : 0, body.enabled === false ? 0 : 1).run();
+        await audit(env, who, 'product.set', { product_id: body.product_id });
+        return json({ ok: true });
+      }
+      if (method === 'DELETE' && seg[1]) {
+        await db.prepare('DELETE FROM products WHERE product_id = ?').bind(decodeURIComponent(seg[1])).run();
+        await audit(env, who, 'product.delete', { product_id: seg[1] });
+        return json({ ok: true });
+      }
+    }
+
+    // --- Felhasználók (álnevek) és kredit ---
+    if (path === '/principals' && method === 'GET') {
+      return json((await db.prepare('SELECT * FROM principals ORDER BY last_seen DESC LIMIT 200').all()).results);
+    }
+    if (seg[0] === 'principals' && seg[2] === 'credits' && method === 'POST') {
+      const delta = Math.floor(num(body.delta));
+      if (!delta) return errorJson(400, 'bad_input', 'delta kell');
+      await db.batch([
+        db.prepare('UPDATE principals SET credits = credits + ? WHERE id = ?').bind(delta, seg[1]),
+        db.prepare('INSERT INTO credit_ledger (principal_id, delta, reason, ref, created_at) VALUES (?, ?, ?, NULL, ?)').bind(seg[1], delta, 'admin', Date.now()),
+      ]);
+      await audit(env, who, 'credits.adjust', { principal: seg[1], delta, note: String(body.note ?? '').slice(0, 200) });
+      return json({ ok: true });
+    }
+
+    // --- Használati napló ---
+    if (path === '/usage' && method === 'GET') {
+      const q = url.searchParams;
+      const days = Math.min(parseInt(q.get('days') ?? '7', 10) || 7, 365);
+      const where = ['ts >= ?']; const args: unknown[] = [Date.now() - days * 86400000];
+      if (q.get('final') !== '0') where.push('final = 1');
+      for (const k of ['task_id', 'provider_id', 'plan_id', 'principal_id'] as const) if (q.get(k)) { where.push(`${k} = ?`); args.push(q.get(k)); }
+      if (q.get('ok')) { where.push('ok = ?'); args.push(q.get('ok') === '1' ? 1 : 0); }
+      const limit = Math.min(parseInt(q.get('limit') ?? '50', 10) || 50, 200), offset = parseInt(q.get('offset') ?? '0', 10) || 0;
+      const rows = await db.prepare(`SELECT * FROM usage_log WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...args, limit, offset).all();
+      const total = await db.prepare(`SELECT COUNT(*) AS n FROM usage_log WHERE ${where.join(' AND ')}`).bind(...args).first<{ n: number }>();
+      return json({ rows: rows.results, total: total?.n ?? 0 });
+    }
+
+    // --- Receptgyorsítótár ---
+    if (seg[0] === 'recipes') {
+      if (method === 'GET') {
+        const st = url.searchParams.get('status');
+        const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50', 10) || 50, 200), offset = parseInt(url.searchParams.get('offset') ?? '0', 10) || 0;
+        const rows = await db.prepare(`SELECT id, created_at, language, title, meal_types, tags, diet, allergen_groups, params_json, provider_id, model, status, uses
+            FROM recipes ${st ? 'WHERE status = ?' : ''} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...(st ? [st] : []), limit, offset).all();
+        const total = await db.prepare(`SELECT COUNT(*) AS n FROM recipes ${st ? 'WHERE status = ?' : ''}`).bind(...(st ? [st] : [])).first<{ n: number }>();
+        return json({ rows: rows.results, total: total?.n ?? 0 });
+      }
+      const id = parseInt(seg[1] ?? '', 10);
+      if (method === 'PUT' && ['new', 'approved', 'hidden'].includes(body.status)) {
+        await db.prepare('UPDATE recipes SET status = ? WHERE id = ?').bind(body.status, id).run();
+        await audit(env, who, 'recipe.status', { id, status: body.status });
+        return json({ ok: true });
+      }
+      if (method === 'DELETE') {
+        await db.prepare('DELETE FROM recipes WHERE id = ?').bind(id).run();
+        await audit(env, who, 'recipe.delete', { id });
+        return json({ ok: true });
+      }
+    }
+
+    // --- Beállítások, riasztások, audit ---
+    if (path === '/settings') {
+      if (method === 'GET') {
+        const out: Record<string, string> = {};
+        for (const k of SETTING_KEYS) out[k] = await getSetting(env, k, '');
+        return json(out);
+      }
+      if (method === 'PUT') {
+        for (const [k, v] of Object.entries(body)) if (SETTING_KEYS.includes(k)) await setSetting(env, k, String(v));
+        await audit(env, who, 'settings.update', body);
+        return json({ ok: true });
+      }
+    }
+    if (path === '/alerts' && method === 'GET') return json((await db.prepare('SELECT * FROM alerts ORDER BY id DESC LIMIT 100').all()).results);
+    if (path === '/audit' && method === 'GET') return json((await db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 200').all()).results);
+  } catch (e) {
+    return errorJson(500, 'admin_error', (e as Error).message);
+  }
+  return errorJson(404, 'not_found', 'ismeretlen admin végpont');
+}
+
+async function testProvider(env: Env, id: string, fetchFn?: FetchFn): Promise<Response> {
+  const p = await env.DB.prepare('SELECT * FROM providers WHERE id = ?').bind(id).first<ProviderRow>();
+  if (!p) return errorJson(404, 'not_found', 'nincs ilyen szolgáltató');
+  if (!p.key_enc) return errorJson(400, 'no_key', 'nincs API-kulcs beállítva');
+  const t0 = Date.now();
+  try {
+    const key = await decryptSecret(p.key_enc, env.MASTER_KEY);
+    const names = await listModels({ kind: p.kind, baseUrl: p.base_url, apiKey: key, extraHeaders: extraHeadersFor(p.id) }, fetchFn);
+    const configured = await env.DB.prepare('SELECT id, model FROM models WHERE provider_id = ?').bind(id).all<{ id: number; model: string }>();
+    const missing = configured.results.filter((m) => !names.includes(m.model)).map((m) => m.model);
+    return json({ ok: true, latency_ms: Date.now() - t0, model_count: names.length, missing_models: missing, sample: names.slice(0, 15) });
+  } catch (e) {
+    return json({ ok: false, latency_ms: Date.now() - t0, error: (e as Error).message.slice(0, 300) });
+  }
+}
+
+async function overview(env: Env, days: number): Promise<Response> {
+  const since = Date.now() - days * 86400000;
+  const db = env.DB;
+  const day = "strftime('%Y-%m-%d', ts/1000, 'unixepoch')";
+  const [daily, byProvider, byPlan, byTask, errors, totals, lat, top, alerts] = await Promise.all([
+    db.prepare(`SELECT ${day} AS day, SUM(final) AS requests, SUM(CASE WHEN final=1 AND ok=1 THEN 1 ELSE 0 END) AS ok_requests,
+        SUM(in_tokens) AS in_tokens, SUM(out_tokens) AS out_tokens, SUM(cost_usd_micro) AS cost_micro
+        FROM usage_log WHERE ts >= ? GROUP BY day ORDER BY day`).bind(since).all(),
+    db.prepare(`SELECT provider_id, model, COUNT(*) AS attempts, SUM(final) AS finals, SUM(ok) AS ok_n, SUM(in_tokens) AS in_tokens,
+        SUM(out_tokens) AS out_tokens, SUM(cost_usd_micro) AS cost_micro, AVG(latency_ms) AS avg_ms
+        FROM usage_log WHERE ts >= ? GROUP BY provider_id, model ORDER BY cost_micro DESC`).bind(since).all(),
+    db.prepare(`SELECT plan_id, COUNT(*) AS requests, SUM(cost_usd_micro) AS cost_micro, COUNT(DISTINCT principal_id) AS users
+        FROM usage_log WHERE ts >= ? AND final = 1 GROUP BY plan_id`).bind(since).all(),
+    db.prepare(`SELECT task_id, COUNT(*) AS requests, SUM(cost_usd_micro) AS cost_micro FROM usage_log WHERE ts >= ? AND final = 1 GROUP BY task_id`).bind(since).all(),
+    db.prepare(`SELECT error_class, COUNT(*) AS n FROM usage_log WHERE ts >= ? AND ok = 0 GROUP BY error_class ORDER BY n DESC`).bind(since).all(),
+    db.prepare(`SELECT SUM(final) AS requests, SUM(CASE WHEN final=1 AND ok=1 THEN 1 ELSE 0 END) AS ok_requests, SUM(in_tokens) AS in_tokens, SUM(out_tokens) AS out_tokens,
+        SUM(cost_usd_micro) AS cost_micro, COUNT(DISTINCT principal_id) AS users FROM usage_log WHERE ts >= ?`).bind(since).first(),
+    db.prepare('SELECT latency_ms FROM usage_log WHERE ts >= ? AND ok = 1 ORDER BY latency_ms LIMIT 20000').bind(since).all<{ latency_ms: number }>(),
+    db.prepare(`SELECT principal_id, plan_id, COUNT(*) AS requests, SUM(cost_usd_micro) AS cost_micro, SUM(in_tokens + out_tokens) AS tokens
+        FROM usage_log WHERE ts >= ? AND final = 1 GROUP BY principal_id ORDER BY cost_micro DESC LIMIT 10`).bind(since).all(),
+    db.prepare('SELECT * FROM alerts ORDER BY id DESC LIMIT 8').all(),
+  ]);
+  const l = lat.results.map((r) => r.latency_ms);
+  const pct = (p: number) => (l.length ? l[Math.min(l.length - 1, Math.floor(l.length * p))] : null);
+  return json({
+    days, totals, usd_huf: parseFloat(await getSetting(env, 'usd_huf', '360')),
+    latency: { p50: pct(0.5), p95: pct(0.95) },
+    daily: daily.results, by_provider: byProvider.results, by_plan: byPlan.results, by_task: byTask.results,
+    errors: errors.results, top_users: top.results, alerts: alerts.results,
+  });
+}
