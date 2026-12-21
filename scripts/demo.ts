@@ -19,6 +19,9 @@ sql.push(`INSERT INTO models (provider_id, model, label, price_in, price_out, st
   ('openrouter','demo/gyors-modell','Demó gyors',0.15,0.60,'ok',NULL),
   ('openai','demo-kozepes','Demó közepes',1.0,4.0,'ok',NULL),
   ('gemini','demo-regi-modell','Demó régi (kivezetett)',0.3,1.2,'gone','nem szerepel a szolgáltató modell-listájában');`);
+sql.push(`UPDATE models SET price_mode='auto', price_source='openrouter', price_updated_at=${Date.now() - 864e5}, lifecycle='active' WHERE id=1;
+  UPDATE models SET price_mode='manual', price_source='manual' WHERE id=2;
+  UPDATE models SET lifecycle='deprecated', retires_at=${Date.now() + 18 * 864e5}, retire_source='litellm', price_mode='auto', price_source='litellm' WHERE id=2;`);
 sql.push(`INSERT INTO routes (task_id, position, model_id) VALUES ('recipe_generate',0,3),('recipe_generate',1,1),('recipe_generate',2,2),('menu_chat',0,1),('menu_chat',1,2);`);
 sql.push(`INSERT INTO products (product_id, kind, plan_id, credits) VALUES
   ('hu.longivio.pro.monthly','subscription','pro_monthly',0),('hu.longivio.pro.yearly','subscription','pro_yearly',0),

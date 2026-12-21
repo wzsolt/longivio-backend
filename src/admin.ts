@@ -3,9 +3,10 @@ import { decryptSecret, encryptSecret } from './crypto.ts';
 import { verifyAdmin } from './auth.ts';
 import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts';
 import { audit, getSetting, setSetting } from './settings.ts';
+import { routeRisks, syncCatalog } from './catalog.ts';
 import { errorJson, json } from './util.ts';
 
-const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days'];
+const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'litellm_url'];
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 
 export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: FetchFn): Promise<Response> {
@@ -64,6 +65,19 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       }
     }
 
+    // --- Katalógus: automatikus modell-/ár-betöltés ---
+    if (path === '/catalog/sync' && method === 'POST') {
+      const r = await syncCatalog(env, fetchFn);
+      await audit(env, who, 'catalog.sync', { updated: r.updated.length, warnings: r.warnings.length });
+      return json(r);
+    }
+    if (path === '/catalog' && method === 'GET') {
+      const pid = url.searchParams.get('provider_id');
+      const q = '%' + (url.searchParams.get('q') ?? '') + '%';
+      const rows = await db.prepare(`SELECT * FROM catalog WHERE (? IS NULL OR provider_id = ?) AND (model LIKE ? OR display_name LIKE ?) ORDER BY provider_id, model LIMIT 300`).bind(pid, pid, q, q).all();
+      return json(rows.results);
+    }
+
     // --- Modellek ---
     if (seg[0] === 'models') {
       if (method === 'GET') {
@@ -72,15 +86,25 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       }
       if (method === 'POST' && seg.length === 1) {
         if (!body.provider_id || !body.model) return errorJson(400, 'bad_input', 'provider_id és model kell');
-        await db.prepare('INSERT INTO models (provider_id, model, label, price_in, price_out) VALUES (?, ?, ?, ?, ?)')
-          .bind(body.provider_id, String(body.model).trim(), body.label ?? null, num(body.price_in), num(body.price_out)).run();
+        const cat = await db.prepare('SELECT * FROM catalog WHERE provider_id = ? AND model = ?').bind(body.provider_id, String(body.model).trim()).first<any>();
+        const manual = body.price_in != null && body.price_in !== '' && (num(body.price_in) > 0 || num(body.price_out) > 0);
+        const auto = !manual;
+        await db.prepare(`INSERT INTO models (provider_id, model, label, price_in, price_out, price_mode, price_source, price_updated_at, lifecycle, retires_at, retire_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(body.provider_id, String(body.model).trim(), body.label ?? cat?.display_name ?? null,
+            manual ? num(body.price_in) : (cat?.price_in ?? 0), manual ? num(body.price_out) : (cat?.price_out ?? 0),
+            auto ? 'auto' : 'manual', manual ? 'manual' : (cat?.price_in != null ? 'catalog' : null), cat?.price_in != null ? Date.now() : null,
+            cat?.lifecycle ?? null, cat?.retires_at ?? null, cat?.retires_at ? 'catalog' : null).run();
         await audit(env, who, 'model.create', { provider: body.provider_id, model: body.model });
         return json({ ok: true });
       }
       const id = parseInt(seg[1] ?? '', 10);
       if (method === 'PUT' && seg.length === 2) {
-        await db.prepare('UPDATE models SET label = COALESCE(?, label), price_in = COALESCE(?, price_in), price_out = COALESCE(?, price_out), status = COALESCE(?, status) WHERE id = ?')
-          .bind(body.label ?? null, body.price_in ?? null, body.price_out ?? null, ['ok', 'disabled'].includes(body.status) ? body.status : null, id).run();
+        const priceEdit = body.price_in != null || body.price_out != null;
+        await db.prepare(`UPDATE models SET label = COALESCE(?, label), price_in = COALESCE(?, price_in), price_out = COALESCE(?, price_out), status = COALESCE(?, status),
+            price_mode = COALESCE(?, price_mode), price_source = CASE WHEN ? THEN 'manual' ELSE price_source END, price_updated_at = CASE WHEN ? THEN ? ELSE price_updated_at END WHERE id = ?`)
+          .bind(body.label ?? null, body.price_in ?? null, body.price_out ?? null, ['ok', 'disabled'].includes(body.status) ? body.status : null,
+            ['auto', 'manual'].includes(body.price_mode) ? body.price_mode : (priceEdit ? 'manual' : null), priceEdit ? 1 : 0, priceEdit ? 1 : 0, Date.now(), id).run();
         await audit(env, who, 'model.update', { id });
         return json({ ok: true });
       }
@@ -280,5 +304,8 @@ async function overview(env: Env, days: number): Promise<Response> {
     latency: { p50: pct(0.5), p95: pct(0.95) },
     daily: daily.results, by_provider: byProvider.results, by_plan: byPlan.results, by_task: byTask.results,
     errors: errors.results, top_users: top.results, alerts: alerts.results,
+    risks: await routeRisks(env),
+    retiring: (await db.prepare("SELECT m.id, m.provider_id, m.model, m.retires_at, m.retire_source FROM models m WHERE m.retires_at IS NOT NULL AND m.status = 'ok' ORDER BY m.retires_at LIMIT 20").all()).results,
+    sync: { at: parseInt(await getSetting(env, 'last_sync_at', '0'), 10), result: await getSetting(env, 'last_sync_result', '') },
   });
 }

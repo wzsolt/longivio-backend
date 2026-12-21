@@ -17,6 +17,19 @@ kulcs sosem kerül az appba. Terv: `docs/adr/0006-cloud-ai-fallback-proxy.md`, `
 - Admin: reszponzív SPA (`public/admin/`): áttekintés grafikonokkal, szolgáltatók és titkosított kulcsok, modellek és útvonalak,
   limitek és termékek, kérések naplója, receptgyorsítótár, beállítások/promptok, riasztások és audit.
 
+## Automatikus modell- és ár-katalógus (napi cron + „Szinkronizálás most")
+| Szolgáltató | Modell-lista | Ár | Kivezetési dátum | Megbízhatóság |
+| --- | --- | --- | --- | --- |
+| Anthropic | modell-API (`/v1/models`) | nincs az API-ban → LiteLLM katalógus | modell-API: `lifecycle`, `retires_at` | kivezetés: első kézből; ár: közösségi |
+| OpenRouter | modell-API (`/api/v1/models`) | modell-API (`pricing`, USD/token) | modell-API: `expiration_date` | első kézből |
+| OpenAI | `/v1/models` (csak azonosítók) | LiteLLM közösségi katalógus | LiteLLM (`deprecation_date`, forrás: OpenAI deprecations oldal) | közösségi, késhet |
+| Gemini | `models.list` | LiteLLM közösségi katalógus | LiteLLM (forrás: Google deprecations oldal) | közösségi, késhet |
+Az „automatikus" árú modellek ára frissül; a kézzel megadott ár nem íródik felül. Küszöbök: 30/14/7/1 nappal a kivezetés előtt egy-egy
+riasztás; lejárt dátum vagy `retired` állapot után a modell tartósan kimarad az útvonalból. Tartalék-ellenőrzés: minden feladatnak
+legalább két használható, nem hamarosan kivezetett modellje legyen, különben kockázati figyelmeztetés.
+**Kockázat:** a LiteLLM-fájl ~6 MB; a Free Worker cron 10 ms CPU-ja ehhez szűk lehet (a kinyerés célzott szövegkereséssel megy, nem
+teljes JSON-feldolgozással, de nincs mérve éles környezetben). Ha nem fér bele: Workers Paid, vagy egy előszűrt kis katalógus-fájl.
+
 ## Még NINCS kész (3. fázis, külön lépés)
 - **App-hitelesítés:** App Attest + StoreKit JWS ellenőrzés (`src/auth.ts`). Addig éles környezetben a `/v1/*` 501-et ad;
   csak a helyi `DEV_AUTH=1` mód működik.

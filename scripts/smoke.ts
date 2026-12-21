@@ -10,7 +10,12 @@ const RECIPES = { recipes: [{ title: 'Gulyásleves', servings: 4, time_minutes: 
 const mock = createServer((req, res) => {
   let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
     const send = (s: number, o: unknown) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
-    if (req.url?.endsWith('/models')) return send(200, { data: [{ id: 'ok-model' }] }); // a gone-model nincs a listán
+    const iso = (d: number) => new Date(Date.now() + d * 864e5).toISOString().slice(0, 10);
+    if (req.url?.endsWith('/litellm.json')) return send(200, { sample_spec: {}, 'openrouter/successor-model': { input_cost_per_token: 9e-6, output_cost_per_token: 9e-6, deprecation_date: iso(60) } });
+    if (req.url?.endsWith('/models')) return send(200, { data: [ // a gone-model nincs a listán
+      { id: 'ok-model', name: 'OK', pricing: { prompt: '0.0000004', completion: '0.0000012' }, expiration_date: iso(20) },
+      { id: 'successor-model', name: 'Utód', pricing: { prompt: '0.000002', completion: '0.000006' }, expiration_date: null },
+      { id: 'expired-model', name: 'Lejárt', pricing: { prompt: '0.000001', completion: '0.000001' }, expiration_date: iso(-1) }] });
     const j = b ? JSON.parse(b) : {};
     if (j.model === 'gone-model') return send(404, { error: { message: 'The model `gone-model` has been deprecated', code: 'model_not_found' } });
     send(200, { choices: [{ message: { content: JSON.stringify(RECIPES) } }], usage: { prompt_tokens: 1200, completion_tokens: 800 } });
@@ -90,6 +95,29 @@ try {
   // 8) globális kapcsoló
   await A('/settings', 'PUT', { ai_enabled: '0' });
   assert.equal((await V('/ai/recipe_generate', 'pro_monthly', 'u1', { params: {} })).status, 503);
+
+  // 8b) katalógus-szinkron: árak, kivezetés-jelzés, tartalék-ellenőrzés
+  await A('/settings', 'PUT', { ai_enabled: '1', litellm_url: `http://127.0.0.1:${MOCK}/litellm.json` });
+  const s1 = (await A('/catalog/sync', 'POST')).j; assert.deepEqual(s1.errors, [], JSON.stringify(s1));
+  assert.ok(s1.warnings.some((w: string) => w.includes('ok-model') && w.includes('kivezetésre')), 'kivezetés előre jelezve');
+  assert.ok(s1.warnings.some((w: string) => w.includes('nincs tartalék')), 'tartalék hiánya jelezve');
+  const okAfter = (await A('/models')).j.find((m: any) => m.model === 'ok-model'); assert.equal(okAfter.price_mode, 'manual'); assert.equal(okAfter.price_in, 0.5, 'kézi ár nem íródik felül');
+  assert.ok(okAfter.retires_at > Date.now() && okAfter.retire_source === 'openrouter');
+  assert.ok((await A('/alerts')).j.some((a: any) => a.kind === 'retiring_soon'));
+  assert.ok((await A('/catalog?provider_id=openrouter&q=succ')).j.some((c: any) => c.model === 'successor-model' && c.price_in === 2));
+  await A('/models', 'POST', { provider_id: 'openrouter', model: 'successor-model' }); // ár nélkül: automatikus
+  const succ = (await A('/models')).j.find((m: any) => m.model === 'successor-model'); assert.equal(succ.price_mode, 'auto'); assert.equal(succ.price_in, 2); assert.equal(succ.price_out, 6);
+  await A('/tasks/recipe_generate/routes', 'PUT', { model_ids: [okm.id, succ.id] });
+  const ov2 = (await A('/overview?days=7')).j; const rk = ov2.risks.find((r: any) => r.task_id === 'recipe_generate'); assert.ok(rk && rk.message.includes('hamarosan'), 'két modell van, de az egyik hamarosan kivezetik: kockázat marad');
+  assert.ok(ov2.retiring.some((m: any) => m.model === 'ok-model'));
+  await A(`/models/${okm.id}`, 'PUT', { price_mode: 'auto' });
+  const s2 = (await A('/catalog/sync', 'POST')).j; assert.ok(s2.updated.some((u: string) => u.includes('ok-model')), 'automatikus ár frissült');
+  assert.equal((await A('/models')).j.find((m: any) => m.model === 'ok-model').price_in, 0.4);
+  assert.equal((await A('/models')).j.find((m: any) => m.model === 'successor-model').retire_source, 'litellm', 'a kivezetési dátum a közösségi katalógusból');
+  await A('/models', 'POST', { provider_id: 'openrouter', model: 'expired-model' });
+  await A('/catalog/sync', 'POST');
+  const exp = (await A('/models')).j.find((m: any) => m.model === 'expired-model'); assert.equal(exp.status, 'gone', 'lejárt kivezetési dátum után kihagyva');
+  assert.ok((await A('/alerts')).j.some((a: any) => a.kind === 'model_gone' && a.detail.includes('expired-model')));
 
   // 9) admin statikus oldal
   const page = await fetch(`http://127.0.0.1:${PORT}/admin/`); assert.equal(page.status, 200); assert.match(await page.text(), /Longivio AI admin/);

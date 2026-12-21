@@ -114,3 +114,29 @@ test('adapter: HTTP-hiba osztályozva dobódik', async () => {
     (e: unknown) => e instanceof ProviderError && e.cls === 'model_gone');
   void ok;
 });
+
+import { extractLiteLLM, listRich, litellmKeys } from '../src/catalog.ts';
+
+test('LiteLLM-bejegyzés kinyerése szövegből', () => {
+  const txt = '{\n    "sample_spec": {"a": 1},\n    "gpt-x": {\n        "input_cost_per_token": 2.5e-06,\n        "note": "} in string",\n        "deprecation_date": "2027-01-14"\n    },\n    "gemini/g-1": {\n        "input_cost_per_token": 1e-07\n    }\n}';
+  assert.equal(extractLiteLLM(txt, 'gpt-x')!.deprecation_date, '2027-01-14');
+  assert.equal(extractLiteLLM(txt, 'gemini/g-1')!.input_cost_per_token, 1e-7);
+  assert.equal(extractLiteLLM(txt, 'g-1'), null, 'részleges kulcs nem találat');
+  assert.deepEqual(litellmKeys('gemini', 'gemini', 'g-1'), ['gemini/g-1', 'g-1']);
+});
+
+test('Anthropic-lista: lifecycle és retires_at', async () => {
+  const fetchFn = async () => new Response(JSON.stringify({ data: [
+    { id: 'a-1', display_name: 'A1', lifecycle: 'deprecated', retires_at: '2027-02-01T00:00:00Z' }, { id: 'a-2', display_name: 'A2', lifecycle: 'active', retires_at: null }], has_more: false }));
+  const l = await listRich({ kind: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'K' }, 'anthropic', fetchFn);
+  assert.equal(l[0]!.lifecycle, 'deprecated'); assert.equal(new Date(l[0]!.retires_at!).toISOString().slice(0, 10), '2027-02-01'); assert.equal(l[1]!.retires_at, undefined);
+});
+
+test('OpenRouter-lista: ár USD/token -> USD/1M, dinamikus (-1) ár kihagyva', async () => {
+  const fetchFn = async () => new Response(JSON.stringify({ data: [
+    { id: 'x/m', name: 'M', pricing: { prompt: '0.00000015', completion: '0.0000006' }, expiration_date: '2027-03-01' }, { id: 'router/auto', pricing: { prompt: '-1', completion: '-1' } }] }));
+  const l = await listRich({ kind: 'compat', baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'K' }, 'openrouter', fetchFn);
+  assert.ok(Math.abs(l[0]!.price_in! - 0.15) < 1e-9 && Math.abs(l[0]!.price_out! - 0.6) < 1e-9);
+  assert.equal(new Date(l[0]!.retires_at!).toISOString().slice(0, 10), '2027-03-01');
+  assert.equal(l[1]!.price_in, undefined);
+});
