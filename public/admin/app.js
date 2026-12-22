@@ -272,6 +272,9 @@ async function pageSettings() {
   const [s, tasks] = await Promise.all([api('/settings'), api('/tasks')]);
   view.innerHTML = `<h1>Beállítások</h1>
     <div class="panel"><div class="row"><label><input type="checkbox" id="s-en" ${s.ai_enabled === '1' ? 'checked' : ''}> AI bekapcsolva (globális kapcsoló)</label></div>
+    <div class="row"><label><input type="checkbox" id="s-open" ${s.open_pro_for_attested === '1' ? 'checked' : ''}> Tesztelő mód: a hitelesített eszköz vásárlás nélkül is „Tesztelő" csomagot kap (TestFlight idejére; élesítéskor kapcsold ki)</label></div>
+    <div class="row"><label><input type="checkbox" id="s-sbx" ${s.allow_sandbox_receipts === '1' ? 'checked' : ''}> Sandbox (TestFlight) tranzakciók elfogadása</label></div>
+    <div class="row"><label><input type="checkbox" id="s-dev" ${s.allow_dev_attest === '1' ? 'checked' : ''}> Fejlesztői App Attest környezet elfogadása (Xcode-ból telepített build)</label></div>
     <div class="row"><label>USD → Ft árfolyam <input id="s-fx" type="number" step="any" value="${esc(s.usd_huf)}"></label>
       <label>Kérés / perc / felhasználó <input id="s-rate" type="number" value="${esc(s.rate_per_min)}"></label>
       <label>Havi költségplafon (USD, 0 = nincs) <input id="s-bud" type="number" step="any" value="${esc(s.monthly_budget_usd)}"></label>
@@ -284,7 +287,7 @@ async function pageSettings() {
       <label>Kimeneti JSON-séma<textarea class="sc">${esc(t.schema_json || '')}</textarea></label>
       <div class="row"><label>Max kimeneti token <input class="mo" type="number" value="${t.max_output_tokens}"></label><label>Max bemenet (karakter) <input class="mi" type="number" value="${t.max_input_chars}"></label>
         <label><input type="checkbox" class="cr" ${t.cache_recipes ? 'checked' : ''}> receptek mentése a gyorsítótárba</label><button class="primary" data-a="save">Mentés</button></div></div>`).join('')}`;
-  $('#s-save').onclick = () => act(async () => { await api('/settings', { method: 'PUT', body: { ai_enabled: $('#s-en').checked ? '1' : '0', usd_huf: $('#s-fx').value, rate_per_min: $('#s-rate').value, monthly_budget_usd: $('#s-bud').value, retention_days: $('#s-ret').value, retire_warn_days: $('#s-warn').value } }); });
+  $('#s-save').onclick = () => act(async () => { await api('/settings', { method: 'PUT', body: { ai_enabled: $('#s-en').checked ? '1' : '0', open_pro_for_attested: $('#s-open').checked ? '1' : '0', allow_sandbox_receipts: $('#s-sbx').checked ? '1' : '0', allow_dev_attest: $('#s-dev').checked ? '1' : '0', usd_huf: $('#s-fx').value, rate_per_min: $('#s-rate').value, monthly_budget_usd: $('#s-bud').value, retention_days: $('#s-ret').value, retire_warn_days: $('#s-warn').value } }); });
   view.querySelectorAll('[data-task]').forEach((box) => box.addEventListener('click', (e) => {
     if (e.target.dataset?.a !== 'save') return;
     act(() => api('/tasks/' + box.dataset.task, { method: 'PUT', body: { system_prompt: $('.sp', box).value, schema_json: $('.sc', box).value || null, max_output_tokens: parseInt($('.mo', box).value, 10), max_input_chars: parseInt($('.mi', box).value, 10), cache_recipes: $('.cr', box).checked } }));

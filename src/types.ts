@@ -7,7 +7,10 @@ export interface Env {
   ACCESS_AUD?: string;
   ALERT_WEBHOOK_URL?: string;
   ADMIN_DEV?: string;          // "1": csak helyi fejlesztésben, kikapcsolja az Access-ellenőrzést
-  DEV_AUTH?: string;           // "1": csak helyi fejlesztésben, az app-hitelesítés helyett fejlesztői token
+  DEV_AUTH?: string;
+  TEST_ROOTS?: string;         // csak helyi fejlesztés (ADMIN_DEV=1): JSON {attest, g3} base64 tesztgyökerek
+  APP_ID?: string;             // App Attest: <TeamID>.<bundle id>
+  BUNDLE_ID?: string;          // StoreKit: bundle id           // "1": csak helyi fejlesztésben, az app-hitelesítés helyett fejlesztői token
 }
 
 export type ProviderKind = 'openai' | 'anthropic' | 'gemini' | 'compat';

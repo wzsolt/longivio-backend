@@ -1,16 +1,17 @@
 import type { Env } from './types.ts';
 import { b64decode } from './crypto.ts';
 import { errorJson } from './util.ts';
+import { authenticateAttested } from './identity.ts';
 
 export interface AppIdentity { principalId: string; planId: string; }
 
 /**
- * Az app hitelesítése. ÉLESBEN (3. fázis) App Attest assertion + StoreKit JWS ellenőrzés kerül ide, a
- * `principalId` az előfizetés `originalTransactionId`-jának HMAC-álneve. Addig csak a helyi fejlesztői
- * mód (DEV_AUTH=1) működik; éles környezetben a végpont 501-et ad, így nem érhető el hitelesítés nélkül.
+ * Az app hitelesítése: App Attest assertion (valódi app) + opcionális StoreKit JWS (előfizetés), lásd identity.ts.
+ * A `principalId` az előfizetés `originalTransactionId`-jának, előfizetés nélkül az eszközkulcsnak HMAC-álneve.
+ * Helyi fejlesztésben (DEV_AUTH=1) fejlesztői fejlécekkel kiváltható.
  */
-export async function authenticateApp(req: Request, env: Env): Promise<AppIdentity | Response> {
-  if (env.DEV_AUTH === '1') {
+export async function authenticateApp(req: Request, env: Env, body: Uint8Array = new Uint8Array()): Promise<AppIdentity | Response> {
+  if (env.DEV_AUTH === '1' && req.headers.has('x-dev-principal')) {
     const principalId = (req.headers.get('x-dev-principal') ?? 'dev-user').slice(0, 64);
     const planId = req.headers.get('x-dev-plan') ?? 'pro_monthly';
     const ms = Date.now();
@@ -20,7 +21,8 @@ export async function authenticateApp(req: Request, env: Env): Promise<AppIdenti
     ).bind(principalId, planId, ms, ms).run();
     return { principalId, planId };
   }
-  return errorJson(501, 'auth_not_implemented', 'App Attest + StoreKit ellenőrzés még nincs megvalósítva');
+  if (!env.APP_ID || !env.BUNDLE_ID) return errorJson(503, 'auth_not_configured', 'APP_ID és BUNDLE_ID nincs beállítva');
+  return authenticateAttested(req, env, body);
 }
 
 // --- Cloudflare Access JWT (admin) ---

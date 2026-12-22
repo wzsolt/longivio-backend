@@ -22,7 +22,11 @@ const mock = createServer((req, res) => {
   });
 }).listen(MOCK);
 
-const env = `MASTER_KEY=${Buffer.alloc(32, 3).toString('base64')}\nHMAC_KEY=${Buffer.alloc(32, 5).toString('base64')}\nADMIN_DEV=1\nDEV_AUTH=1\n`;
+import { makeAssertion, makeAttestation, makeJws, makePki, enc } from '../test/fixtures.ts';
+const APP_ID = '83Z6BFRY5A.app.longivio', BUNDLE = 'app.longivio';
+const pkiA = makePki(), pkiJ = makePki('1.2.840.113635.100.6.2.1');
+const TEST_ROOTS = JSON.stringify({ attest: Buffer.from(pkiA.root).toString('base64'), g3: Buffer.from(pkiJ.root).toString('base64') });
+const env = `TEST_ROOTS=${TEST_ROOTS}\nAPP_ID=${APP_ID}\nBUNDLE_ID=${BUNDLE}\nMASTER_KEY=${Buffer.alloc(32, 3).toString('base64')}\nHMAC_KEY=${Buffer.alloc(32, 5).toString('base64')}\nADMIN_DEV=1\nDEV_AUTH=1\n`;
 await import('node:fs').then((fs) => fs.writeFileSync('.dev.vars', env));
 const sh = (cmd: string) => new Promise<void>((ok, bad) => { const p = spawn(cmd, { shell: true, stdio: 'inherit' }); p.on('exit', (c) => (c ? bad(new Error(cmd)) : ok())); });
 await sh('rm -rf .wrangler/state && npx wrangler d1 migrations apply longivio-ai --local --persist-to .wrangler/state');
@@ -121,5 +125,40 @@ try {
 
   // 9) admin statikus oldal
   const page = await fetch(`http://127.0.0.1:${PORT}/admin/`); assert.equal(page.status, 200); assert.match(await page.text(), /Longivio AI admin/);
+  // 10) App Attest + StoreKit az igazi (nem fejlesztői) úton, tesztgyökerekkel
+  await A('/products', 'PUT', { product_id: 'app.longivio.pro.monthly', kind: 'subscription', plan_id: 'pro_monthly' });
+  await A('/settings', 'PUT', { rate_per_min: '600', open_pro_for_attested: '1', allow_sandbox_receipts: '1' });
+  const raw = (path: string, init: RequestInit) => fetch(`http://127.0.0.1:${PORT}${path}`, init).then(async (r) => ({ status: r.status, j: await r.json() as any }));
+  assert.equal((await raw('/v1/config', {})).j.error.code, 'attestation_required');
+  const ch = (await raw('/v1/challenge', {})).j.challenge as string;
+  const att = makeAttestation(pkiA, { appId: APP_ID, challenge: new Uint8Array(Buffer.from(ch, 'base64')) });
+  const bad = await raw('/v1/attest', { method: 'POST', body: JSON.stringify({ key_id: att.keyId, attestation: Buffer.from(att.attestation).toString('base64'), challenge: 'AAAA' }) });
+  assert.equal(bad.j.error.code, 'bad_challenge');
+  assert.equal((await raw('/v1/ai/recipe_generate', { method: 'POST', headers: { 'x-app-key': att.keyId, 'x-app-assertion': 'AAAA' }, body: '{}' })).j.error.code, 'unknown_device');
+  const ok = await raw('/v1/attest', { method: 'POST', body: JSON.stringify({ key_id: att.keyId, attestation: Buffer.from(att.attestation).toString('base64'), challenge: ch }) });
+  assert.equal(ok.status, 200, JSON.stringify(ok.j));
+  assert.equal((await raw('/v1/attest', { method: 'POST', body: JSON.stringify({ key_id: att.keyId, attestation: Buffer.from(att.attestation).toString('base64'), challenge: ch }) })).j.error.code, 'bad_challenge', 'a kihívás egyszer használható');
+  let ctr = 0;
+  const signed = async (method: string, path: string, bodyStr: string, jws?: string, counter = ++ctr) => {
+    const a = makeAssertion(att.key, APP_ID, enc(`${method} ${path}\n${bodyStr}`), counter);
+    return raw(path, { method, headers: { 'x-app-key': att.keyId, 'x-app-assertion': Buffer.from(a).toString('base64'), ...(jws ? { 'x-app-transaction': jws } : {}), 'content-type': 'application/json' }, ...(method === 'POST' ? { body: bodyStr } : {}) });
+  };
+  const body = JSON.stringify({ params: {} });
+  const t1 = await signed('POST', '/v1/ai/recipe_generate', body); assert.equal(t1.status, 200, JSON.stringify(t1.j));
+  assert.equal((await signed('GET', '/v1/config', '')).j.plan, 'tester', 'előfizetés nélkül a tesztelő csomag');
+  const replay = await signed('GET', '/v1/config', '', undefined, 1); assert.equal(replay.j.error.code, 'assertion_failed', 'újrajátszott számláló elutasítva');
+  const payload = { transactionId: '1', originalTransactionId: '777', bundleId: BUNDLE, productId: 'app.longivio.pro.monthly', expiresDate: Date.now() + 864e5, environment: 'Sandbox' };
+  const good = makeJws(payload, { pki: pkiJ }).jws;
+  const c2 = await signed('GET', '/v1/config', '', good); assert.equal(c2.j.plan, 'pro_monthly', 'érvényes előfizetés');
+  assert.equal((await signed('GET', '/v1/config', '', good)).j.plan, 'pro_monthly', 'gyorsítótárból is');
+  const other = makeJws({ ...payload, productId: 'app.longivio.unknown' }, { pki: pkiJ }).jws; assert.equal((await signed('GET', '/v1/config', '', other)).j.plan, 'tester', 'ismeretlen termék nem ad Pro-t');
+  const wrongBundle = makeJws({ ...payload, bundleId: 'x.y' }, { pki: pkiJ }).jws; assert.equal((await signed('GET', '/v1/config', '', wrongBundle)).j.plan, 'tester');
+  const expired = makeJws({ ...payload, expiresDate: Date.now() - 1000 }, { pki: pkiJ }).jws; assert.equal((await signed('GET', '/v1/config', '', expired)).j.plan, 'tester');
+  const forged = good.split('.'); forged[1] = Buffer.from(JSON.stringify({ ...payload, originalTransactionId: '1' })).toString('base64url');
+  assert.equal((await signed('GET', '/v1/config', '', forged.join('.'))).j.plan, 'tester', 'hamisított JWS nem érvényes');
+  await A('/settings', 'PUT', { open_pro_for_attested: '0' });
+  assert.equal((await signed('GET', '/v1/config', '')).j.plan, 'free', 'tesztelő mód kikapcsolva: ingyenes');
+  assert.equal((await signed('POST', '/v1/ai/recipe_generate', body)).status, 402);
+  assert.equal((await signed('GET', '/v1/config', '', good)).j.plan, 'pro_monthly');
   console.log('\nSMOKE OK');
 } catch (e) { console.error('\nSMOKE HIBA', e); process.exitCode = 1; } finally { stop(); }

@@ -1,5 +1,6 @@
 import type { Env, TaskRow } from './types.ts';
 import { authenticateApp } from './auth.ts';
+import { issueChallenge, registerDevice } from './identity.ts';
 import { getAllowance, recentRequestCount, release, reserve } from './quota.ts';
 import { executeTask } from './router.ts';
 import { cacheRecipes, sanitizeParams } from './recipes.ts';
@@ -8,15 +9,18 @@ import { errorJson, json, nextWeekStart, weekKey } from './util.ts';
 import type { FetchFn } from './providers/index.ts';
 
 export async function handleApp(req: Request, env: Env, url: URL, ctx: ExecutionContext, fetchFn?: FetchFn): Promise<Response> {
-  if (req.method === 'GET' && url.pathname === '/v1/config') return config(req, env);
-  if (req.method === 'GET' && url.pathname === '/v1/recipes/cached') return cachedRecipes(req, env, url);
+  const body = new Uint8Array(await req.arrayBuffer());
+  if (req.method === 'GET' && url.pathname === '/v1/challenge') return issueChallenge(req, env);
+  if (req.method === 'POST' && url.pathname === '/v1/attest') { let b: any; try { b = JSON.parse(new TextDecoder().decode(body)); } catch { return errorJson(400, 'bad_json', 'érvénytelen JSON'); } return registerDevice(b, env); }
+  if (req.method === 'GET' && url.pathname === '/v1/config') return config(req, env, body);
+  if (req.method === 'GET' && url.pathname === '/v1/recipes/cached') return cachedRecipes(req, env, url, body);
   const m = url.pathname.match(/^\/v1\/ai\/([a-z_]+)$/);
-  if (m && req.method === 'POST') return runTask(req, env, m[1]!, ctx, fetchFn);
+  if (m && req.method === 'POST') return runTask(req, env, m[1]!, ctx, body, fetchFn);
   return errorJson(404, 'not_found', 'ismeretlen végpont');
 }
 
-async function config(req: Request, env: Env): Promise<Response> {
-  const id = await authenticateApp(req, env);
+async function config(req: Request, env: Env, body: Uint8Array): Promise<Response> {
+  const id = await authenticateApp(req, env, body);
   if (id instanceof Response) return id;
   const ms = Date.now();
   const tasks = await env.DB.prepare('SELECT id FROM tasks').all<{ id: string }>();
@@ -28,16 +32,16 @@ async function config(req: Request, env: Env): Promise<Response> {
   return json({ plan: id.planId, week: weekKey(ms), resets_at: nextWeekStart(ms), tasks: out });
 }
 
-async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionContext, fetchFn?: FetchFn): Promise<Response> {
+async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionContext, bodyBytes: Uint8Array, fetchFn?: FetchFn): Promise<Response> {
   if ((await getSetting(env, 'ai_enabled', '1')) !== '1') return errorJson(503, 'ai_disabled', 'az AI jelenleg ki van kapcsolva');
-  const id = await authenticateApp(req, env);
+  const id = await authenticateApp(req, env, bodyBytes);
   if (id instanceof Response) return id;
 
   const task = await env.DB.prepare('SELECT * FROM tasks WHERE id = ?').bind(taskId).first<TaskRow>();
   if (!task) return errorJson(404, 'unknown_task', 'ismeretlen feladat');
 
   let body: any;
-  try { body = await req.json(); } catch { return errorJson(400, 'bad_json', 'érvénytelen JSON'); }
+  try { body = JSON.parse(new TextDecoder().decode(bodyBytes)); } catch { return errorJson(400, 'bad_json', 'érvénytelen JSON'); }
   const language = typeof body?.language === 'string' ? body.language.slice(0, 8) : 'hu';
   const user = JSON.stringify({ language, params: body?.params ?? {}, input: body?.input ?? null });
   if (user.length > task.max_input_chars) return errorJson(413, 'too_large', 'a kérés túl nagy');
@@ -77,8 +81,8 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
 }
 
 /** Gyorsítótárazott receptek keresése AI-költség nélkül (a megadott szűrők szerint). */
-async function cachedRecipes(req: Request, env: Env, url: URL): Promise<Response> {
-  const id = await authenticateApp(req, env);
+async function cachedRecipes(req: Request, env: Env, url: URL, body: Uint8Array): Promise<Response> {
+  const id = await authenticateApp(req, env, body);
   if (id instanceof Response) return id;
   const lang = url.searchParams.get('language') ?? 'hu';
   const meal = url.searchParams.get('meal_type');

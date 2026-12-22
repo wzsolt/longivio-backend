@@ -9,7 +9,7 @@ export default {
     const url = new URL(req.url);
     if (url.pathname.startsWith('/admin/api/')) return handleAdmin(req, env, url);
     if (url.pathname.startsWith('/v1/')) return handleApp(req, env, url, ctx);
-    if (url.pathname === '/apple/notify') return errorJson(501, 'not_implemented', 'App Store Server Notifications V2: 3. fázis');
+    if (url.pathname === '/apple/notify') return errorJson(501, 'not_implemented', 'App Store Server Notifications V2: később');
     if (url.pathname === '/healthz') return new Response('ok');
     return errorJson(404, 'not_found', 'ismeretlen útvonal');
   },
