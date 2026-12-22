@@ -39,7 +39,7 @@ teljes JSON-feldolgozással, de nincs mérve éles környezetben). Ha nem fér b
 
 ## Helyi futtatás
 ```bash
-cd services/ai-proxy && npm install
+npm install
 npm test            # egységtesztek (adapterek, hibaosztályozás, kvóta-hét, titkosítás, adatvédelmi fehérlista)
 npm run smoke       # mock szolgáltató + wrangler dev --local: teljes folyamat (fallback, kvóta, kredit, cache, statisztika)
 npm run dev         # helyi szerver; .dev.vars: MASTER_KEY, HMAC_KEY (base64, 32 bájt), ADMIN_DEV=1, DEV_AUTH=1
@@ -51,3 +51,12 @@ npm run dev         # helyi szerver; .dev.vars: MASTER_KEY, HMAC_KEY (base64, 32
 3. Cloudflare Access alkalmazás az `admin.<domain>/admin*` útvonalra (csak a tulajdonos e-mail-címe); az `ACCESS_TEAM_DOMAIN` és
    `ACCESS_AUD` változók beállítása. Az `ADMIN_DEV` és `DEV_AUTH` éles környezetben soha nem lehet bekapcsolva.
 4. Az adminban: szolgáltatók kulcsai, modellek + árak felvétele, feladatok útvonalai, limitek.
+
+## Üzemeltetés (2026-12-22 állapot)
+
+- Éles: Cloudflare Worker `longivio-ai-proxy` + D1 `longivio-ai` (wzsolt fiók), cím: `admin.longivio.app` (Cloudflare Access mögött, egyszeri kódos belépés, csak a megadott e-mail). A workers.dev cím ki van kapcsolva.
+- Az app API-nak (`/v1/*`) később külön cím kell (pl. `ai.longivio.app`), mert az `admin.longivio.app` teljes egészében Access mögött van.
+- Telepítés: Actions → „Deploy backend" (kézi). Titkok a GitHub repóban: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`. A Worker titkai (`MASTER_KEY`, `HMAC_KEY`, szolgáltatói kulcsok) a Cloudflare-ben/D1-ben vannak, nem a repóban.
+- FIGYELEM: a `wrangler.toml` `[vars]` értékei felülírják az éleseket. Üres `ACCESS_AUD` esetén az admin minden kérést elutasít (szándékosan zárt).
+- A modell-lista és az árak hetente frissülnek (`sync_interval_days`), a kivezetési figyelmeztetések naponta, a tárolt dátumokból.
+- A migrációkat a workflow futtatja (`wrangler d1 migrations apply`); a 0001–0004-et korábban kézzel alkalmaztuk, a nyilvántartásuk be van jegyezve.
