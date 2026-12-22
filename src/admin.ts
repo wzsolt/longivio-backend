@@ -2,6 +2,7 @@ import type { Env, ProviderRow } from './types.ts';
 import { decryptSecret, encryptSecret } from './crypto.ts';
 import { verifyAdmin } from './auth.ts';
 import { runSelfTest, type SelfKind } from './selftest.ts';
+import { COMPARE_CASES, runCompare } from './compare.ts';
 import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts';
 import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
@@ -26,6 +27,15 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       if (!['noop', 'attest', 'jws', 'assert', 'sync'].includes(kind)) return errorJson(400, 'bad_kind', 'noop | attest | jws | assert | sync');
       await runSelfTest(env, kind, reps);
       return json({ kind, reps, ok: true });
+    }
+
+    if (path === '/compare/cases' && method === 'GET') return json(COMPARE_CASES.map(({ id, label }) => ({ id, label })));
+    if (path === '/compare/run' && method === 'POST') {
+      const cap = Math.min(Math.max(Number(body.cap_usd) || 0.5, 0.01), 20);
+      const r = await runCompare(env, { model_id: Number(body.model_id), case_id: String(body.case_id), cap_usd: cap, reset: !!body.reset }, fetchFn);
+      if (!('model' in r)) return errorJson(400, 'compare_failed', r.error);
+      await audit(env, who, 'compare.run', { model: r.model, case: r.case_id, cost_micro: r.cost_micro });
+      return json(r);
     }
 
     if (path === '/overview') return overview(env, Math.min(parseInt(url.searchParams.get('days') ?? '30', 10) || 30, 365));

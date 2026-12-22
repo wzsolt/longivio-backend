@@ -310,7 +310,42 @@ async function pageAudit() {
     ${au.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td class="muted">${esc(a.detail || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Még nincs művelet.</td></tr>'}</table></div>`;
 }
 
-const routes = { '': pageOverview, providers: pageProviders, routes: pageRoutes, limits: pageLimits, usage: () => pageUsage(), recipes: () => pageRecipes(), settings: pageSettings, audit: pageAudit };
+
+async function pageCompare() {
+  const [models, cases] = await Promise.all([api('/models'), api('/compare/cases')]);
+  const usable = models.filter((m) => m.status === 'ok');
+  view.innerHTML = `<h1>Modell-összehasonlítás</h1>
+    <p class="muted">Valódi magyar receptkérésekkel futtatja a kiválasztott modelleket (a Receptgenerálás prompt és séma szerint). Minden hívás valódi költséget jelent: a plafon elérésekor a futás leáll.</p>
+    <div class="panel"><h3>Modellek</h3>${usable.map((m) => `<label style="display:block"><input type="checkbox" class="cm" value="${m.id}"> ${esc(m.provider_name)} / ${esc(m.model)} <span class="muted">· $${m.price_in}/${m.price_out} (be/ki, 1M token)</span></label>`).join('') || '<p class="muted">Nincs felvett modell. Vegyél fel egyet az Útvonalak oldalon.</p>'}
+      <h3>Kérések</h3>${cases.map((c) => `<label style="display:block"><input type="checkbox" class="cc" value="${esc(c.id)}" checked> ${esc(c.label)}</label>`).join('')}
+      <div class="row"><label>Költségplafon (USD) <input id="cp-cap" type="number" step="0.1" min="0.01" max="20" value="0.5" style="width:6em"></label><button class="primary" id="cp-run">Futtatás</button><span id="cp-st" class="muted"></span></div></div>
+    <div id="cp-sum"></div><div class="panel scroll"><table id="cp-tab"><tr><th>Modell</th><th>Kérés</th><th>Eredmény</th><th>Idő</th><th>Token be/ki</th><th>Költség</th><th>Ellenőrzések</th></tr></table></div>`;
+  const rows = [];
+  const summarize = () => {
+    const by = {};
+    rows.forEach((r) => { const k = `${r.provider}/${r.model}`; const b = by[k] || (by[k] = { n: 0, ok: 0, ms: 0, cost: 0 }); b.n++; b.ms += r.latency_ms; b.cost += r.cost_micro; if (r.ok) b.ok++; });
+    $('#cp-sum').innerHTML = `<h2>Összegzés</h2><div class="panel scroll"><table><tr><th>Modell</th><th>Hibátlan / futott</th><th>Átlagos idő</th><th>Költség / kérés</th></tr>${Object.entries(by).map(([k, b]) => `<tr><td>${esc(k)}</td><td>${b.ok} / ${b.n}</td><td>${(b.ms / b.n / 1000).toFixed(1)} mp</td><td>${usdTxt(b.cost / b.n)} (${money(b.cost / b.n)})</td></tr>`).join('')}</table></div>`;
+  };
+  $('#cp-run').onclick = async (ev) => {
+    const mids = [...view.querySelectorAll('.cm:checked')].map((x) => +x.value), cids = [...view.querySelectorAll('.cc:checked')].map((x) => x.value);
+    if (!mids.length || !cids.length) return toast('Válassz modellt és kérést');
+    const cap = parseFloat($('#cp-cap').value) || 0.5;
+    ev.target.disabled = true; let first = true, n = 0; const total = mids.length * cids.length;
+    for (const mid of mids) for (const cid of cids) {
+      $('#cp-st').textContent = ` ${++n} / ${total} futtatás…`;
+      try {
+        const r = await api('/compare/run', { method: 'POST', body: { model_id: mid, case_id: cid, cap_usd: cap, reset: first } }); first = false; rows.push(r);
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${esc(r.provider)}/${esc(r.model)}</td><td>${esc(r.case_id)}</td><td>${r.error ? badge('hiba') + ' ' + esc(r.error) : (r.ok ? badge('ok') : badge('figyelem')) + ` ${r.recipes} recept`}</td><td>${(r.latency_ms / 1000).toFixed(1)} mp</td><td>${r.in_tokens} / ${r.out_tokens}</td><td>${usdTxt(r.cost_micro)}</td>
+          <td>${(r.checks || []).map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<details><summary class="muted">válasz</summary><pre style="white-space:pre-wrap;max-width:60ch">${esc(r.text)}</pre></details>` : ''}</td>`;
+        $('#cp-tab').appendChild(tr); summarize();
+      } catch (e) { $('#cp-st').textContent = ' Leállt: ' + e.message; toast('Hiba: ' + e.message); ev.target.disabled = false; return; }
+    }
+    $('#cp-st').textContent = ' Kész.'; ev.target.disabled = false;
+  };
+}
+
+const routes = { compare: pageCompare, '': pageOverview, providers: pageProviders, routes: pageRoutes, limits: pageLimits, usage: () => pageUsage(), recipes: () => pageRecipes(), settings: pageSettings, audit: pageAudit };
 async function route() {
   const key = location.hash.replace(/^#\//, '');
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#/' + key));
