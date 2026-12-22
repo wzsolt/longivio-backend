@@ -109,6 +109,7 @@ try {
   assert.ok(okAfter.retires_at > Date.now() && okAfter.retire_source === 'openrouter');
   assert.ok((await A('/alerts')).j.some((a: any) => a.kind === 'retiring_soon'));
   assert.ok((await A('/catalog?provider_id=openrouter&q=succ')).j.some((c: any) => c.model === 'successor-model' && c.price_in === 2));
+  assert.ok(Array.isArray((await A('/catalog/vendors')).j) && (await A('/catalog/stats')).j.length >= 1, 'gyártó- és darabszám-lista');
   await A('/models', 'POST', { provider_id: 'openrouter', model: 'successor-model' }); // ár nélkül: automatikus
   const succ = (await A('/models')).j.find((m: any) => m.model === 'successor-model'); assert.equal(succ.price_mode, 'auto'); assert.equal(succ.price_in, 2); assert.equal(succ.price_out, 6);
   await A('/tasks/recipe_generate/routes', 'PUT', { model_ids: [okm.id, succ.id] });
@@ -129,11 +130,15 @@ try {
   assert.equal((await A('/overview?days=7')).j.sync.at, lastBefore, 'a napi futás nem indított teljes szinkront');
   await A('/settings', 'PUT', { sync_interval_days: '7' });
 
-  // 8d) modell-összehasonlítás: egy hívás, költségszámolás, plafon
+  // 8d) modell-összehasonlítás: terv, soronkénti futtatás, tartós eredmény, plafon
   assert.equal((await A('/compare/cases')).j.length, 5);
-  const cr = (await A('/compare/run', 'POST', { model_id: okm.id, case_id: 'c1', cap_usd: 1, reset: true })).j;
-  assert.equal(cr.model, 'ok-model'); assert.ok(typeof cr.cost_micro === 'number' && Array.isArray(cr.checks), JSON.stringify(cr));
-  assert.equal((await A('/compare/run', 'POST', { model_id: okm.id, case_id: 'nincs', cap_usd: 1 })).status, 400);
+  const plan = (await A('/compare/plan', 'POST', { model_ids: [okm.id], case_ids: ['c1', 'c2'], cap_usd: 1 })).j; assert.equal(plan.rows, 2);
+  assert.equal((await A('/compare/plan', 'POST', { model_ids: [], case_ids: ['c1'] })).status, 400);
+  let rows = (await A('/compare/runs/' + plan.run_id)).j; assert.equal(rows.filter((r: any) => r.status === 'pending').length, 2);
+  const cr = (await A('/compare/run', 'POST', { row_id: rows[0].id })).j;
+  assert.equal(cr.model, 'ok-model'); assert.ok(cr.status === 'done' || cr.status === 'error', JSON.stringify(cr));
+  rows = (await A('/compare/runs/' + plan.run_id)).j; assert.equal(rows.filter((r: any) => r.status === 'pending').length, 1, 'a másik kérés függőben marad (folytatható)');
+  const list = (await A('/compare/runs')).j; assert.ok(list.some((r: any) => r.run_id === plan.run_id && r.pending === 1));
 
   // 9) admin statikus oldal
   const page = await fetch(`http://127.0.0.1:${PORT}/admin/`); assert.equal(page.status, 200); assert.match(await page.text(), /Longivio AI admin/);

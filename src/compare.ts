@@ -19,31 +19,46 @@ const parse = (t: string): any => {
   return JSON.parse(s);
 };
 
-export interface CompareResult {
-  ok: boolean; model_id: number; model: string; provider: string; case_id: string;
-  latency_ms: number; in_tokens: number; out_tokens: number; cost_micro: number; spent_micro: number;
-  error?: string; error_class?: string; recipes?: number; checks?: { name: string; ok: boolean; detail?: string }[]; text?: string;
+export interface CompareRow {
+  id: number; run_id: string; ts: number; cap_usd: number; model_id: number; model: string; provider: string; case_id: string;
+  status: 'pending' | 'done' | 'error'; ok: number | null; latency_ms: number | null; in_tokens: number | null; out_tokens: number | null;
+  cost_micro: number; recipes: number | null; checks_json: string | null; text: string | null; error: string | null;
 }
 
-/**
- * Egyetlen modell × egyetlen kérés. A költséget a megadott plafon ellen számolja (`compare_spent_micro`, `reset` nullázza).
- * A kulcs csak itt, a Workerben fejthető vissza.
- */
-export async function runCompare(env: Env, o: { model_id: number; case_id: string; cap_usd: number; reset?: boolean }, fetchFn: FetchFn = fetch): Promise<CompareResult | { error: string }> {
-  const kase = COMPARE_CASES.find((c) => c.id === o.case_id);
-  if (!kase) return { error: 'ismeretlen kérés' };
-  if (o.reset) await setSetting(env, 'compare_spent_micro', '0');
-  const spent = parseInt(await getSetting(env, 'compare_spent_micro', '0'), 10) || 0;
-  if (spent >= o.cap_usd * 1e6) return { error: `a költségplafon (${o.cap_usd} USD) elfogyott, a futás leállt` };
-  const m = await env.DB.prepare('SELECT m.*, p.id AS pid FROM models m JOIN providers p ON p.id = m.provider_id WHERE m.id = ?').bind(o.model_id).first<any>();
-  if (!m) return { error: 'ismeretlen modell' };
-  const p = await env.DB.prepare('SELECT * FROM providers WHERE id = ?').bind(m.provider_id).first<ProviderRow>();
-  if (!p?.key_enc) return { error: 'a szolgáltatóhoz nincs kulcs' };
+/** Új futás tervezése: minden modell × kérés egy függő sor. A futás az oldaltól függetlenül folytatható. */
+export async function planCompare(env: Env, o: { model_ids: number[]; case_ids: string[]; cap_usd: number }): Promise<{ run_id: string; rows: number } | { error: string }> {
+  const cases = o.case_ids.filter((id) => COMPARE_CASES.some((c) => c.id === id));
+  if (!cases.length || !o.model_ids.length) return { error: 'válassz modellt és kérést' };
+  const run_id = crypto.randomUUID(), ts = Date.now();
+  const stmts = [];
+  for (const mid of o.model_ids) {
+    const m = await env.DB.prepare('SELECT model, provider_id FROM models WHERE id = ?').bind(mid).first<{ model: string; provider_id: string }>();
+    if (!m) return { error: 'ismeretlen modell' };
+    for (const c of cases) stmts.push(env.DB.prepare("INSERT INTO compare_runs (run_id, ts, cap_usd, model_id, model, provider, case_id) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(run_id, ts, o.cap_usd, mid, m.model, m.provider_id, c));
+  }
+  await env.DB.batch(stmts);
+  return { run_id, rows: stmts.length };
+}
+
+/** Egy függő sor lefuttatása. A költségplafon a futás eddigi költségéhez képest érvényes. A kulcs csak itt, a Workerben fejthető vissza. */
+export async function runCompareRow(env: Env, rowId: number, fetchFn: FetchFn = fetch): Promise<CompareRow | { error: string }> {
+  const row = await env.DB.prepare('SELECT * FROM compare_runs WHERE id = ?').bind(rowId).first<CompareRow>();
+  if (!row) return { error: 'ismeretlen sor' };
+  if (row.status !== 'pending') return row;
+  const kase = COMPARE_CASES.find((c) => c.id === row.case_id)!;
+  const spent = (await env.DB.prepare('SELECT COALESCE(SUM(cost_micro),0) AS c FROM compare_runs WHERE run_id = ?').bind(row.run_id).first<{ c: number }>())?.c ?? 0;
+  const fail = async (error: string, extra: Partial<CompareRow> = {}) => {
+    await env.DB.prepare("UPDATE compare_runs SET status = 'error', ok = 0, error = ?, latency_ms = ? WHERE id = ?").bind(error.slice(0, 300), extra.latency_ms ?? 0, rowId).run();
+    return (await env.DB.prepare('SELECT * FROM compare_runs WHERE id = ?').bind(rowId).first<CompareRow>())!;
+  };
+  if (spent >= row.cap_usd * 1e6) return fail(`a költségplafon (${row.cap_usd} USD) elfogyott, ez a kérés kimaradt`);
+  const m = await env.DB.prepare('SELECT * FROM models WHERE id = ?').bind(row.model_id).first<any>();
+  const p = m ? await env.DB.prepare('SELECT * FROM providers WHERE id = ?').bind(m.provider_id).first<ProviderRow>() : null;
+  if (!m || !p?.key_enc) return fail('a modell vagy a szolgáltatói kulcs már nem létezik');
   const task = await env.DB.prepare("SELECT * FROM tasks WHERE id = 'recipe_generate'").first<any>();
   const schema = task.schema_json ? JSON.parse(task.schema_json) : null;
   const apiKey = await decryptSecret(p.key_enc, env.MASTER_KEY);
   const user = JSON.stringify({ language: 'hu', params: kase.params, input: kase.input ?? null });
-  const base = { model_id: o.model_id, model: m.model, provider: p.id, case_id: kase.id };
   const t0 = Date.now();
   let res;
   try {
@@ -51,12 +66,10 @@ export async function runCompare(env: Env, o: { model_id: number; case_id: strin
       { model: m.model, system: task.system_prompt, user, schema, maxOutputTokens: task.max_output_tokens, temperature: task.temperature }, fetchFn);
   } catch (e) {
     const pe = e instanceof ProviderError ? e : new ProviderError('transient', 0, (e as Error).message);
-    return { ok: false, ...base, latency_ms: Date.now() - t0, in_tokens: 0, out_tokens: 0, cost_micro: 0, spent_micro: spent, error: pe.message.slice(0, 300), error_class: pe.cls };
+    return fail(`${pe.cls}: ${pe.message}`, { latency_ms: Date.now() - t0 });
   }
   const latency = Date.now() - t0;
   const cost = costMicroUsd(res.inputTokens, res.outputTokens, m.price_in, m.price_out);
-  const total = spent + cost;
-  await setSetting(env, 'compare_spent_micro', String(total));
   const checks: { name: string; ok: boolean; detail?: string }[] = [];
   let data: any = null;
   try { data = parse(res.text); checks.push({ name: 'érvényes JSON', ok: true }); } catch { checks.push({ name: 'érvényes JSON', ok: false }); }
@@ -73,5 +86,7 @@ export async function runCompare(env: Env, o: { model_id: number; case_id: strin
     const hu = JSON.stringify(list).match(/[áéíóöőúüű]/gi)?.length ?? 0;
     checks.push({ name: 'magyar nyelvű', ok: hu >= 5 });
   }
-  return { ok: checks.every((c) => c.ok), ...base, latency_ms: latency, in_tokens: res.inputTokens, out_tokens: res.outputTokens, cost_micro: cost, spent_micro: total, recipes: list.length, checks, text: res.text.slice(0, 6000) };
+  await env.DB.prepare("UPDATE compare_runs SET status = 'done', ok = ?, latency_ms = ?, in_tokens = ?, out_tokens = ?, cost_micro = ?, recipes = ?, checks_json = ?, text = ? WHERE id = ?")
+    .bind(checks.every((c) => c.ok) ? 1 : 0, latency, res.inputTokens, res.outputTokens, cost, list.length, JSON.stringify(checks), res.text.slice(0, 8000), rowId).run();
+  return (await env.DB.prepare('SELECT * FROM compare_runs WHERE id = ?').bind(rowId).first<CompareRow>())!;
 }

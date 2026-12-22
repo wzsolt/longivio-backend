@@ -2,7 +2,7 @@ import type { Env, ProviderRow } from './types.ts';
 import { decryptSecret, encryptSecret } from './crypto.ts';
 import { verifyAdmin } from './auth.ts';
 import { runSelfTest, type SelfKind } from './selftest.ts';
-import { COMPARE_CASES, runCompare } from './compare.ts';
+import { COMPARE_CASES, planCompare, runCompareRow } from './compare.ts';
 import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts';
 import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
@@ -30,12 +30,24 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
     }
 
     if (path === '/compare/cases' && method === 'GET') return json(COMPARE_CASES.map(({ id, label }) => ({ id, label })));
-    if (path === '/compare/run' && method === 'POST') {
+    if (path === '/compare/plan' && method === 'POST') {
       const cap = Math.min(Math.max(Number(body.cap_usd) || 0.5, 0.01), 20);
-      const r = await runCompare(env, { model_id: Number(body.model_id), case_id: String(body.case_id), cap_usd: cap, reset: !!body.reset }, fetchFn);
-      if (!('model' in r)) return errorJson(400, 'compare_failed', r.error);
-      await audit(env, who, 'compare.run', { model: r.model, case: r.case_id, cost_micro: r.cost_micro });
+      const r = await planCompare(env, { model_ids: (Array.isArray(body.model_ids) ? body.model_ids : []).map(Number).filter(Number.isInteger), case_ids: Array.isArray(body.case_ids) ? body.case_ids.map(String) : [], cap_usd: cap });
+      if ('error' in r) return errorJson(400, 'compare_failed', r.error);
+      await audit(env, who, 'compare.plan', { run_id: r.run_id, rows: r.rows, cap_usd: cap });
       return json(r);
+    }
+    if (path === '/compare/run' && method === 'POST') {
+      const r = await runCompareRow(env, Number(body.row_id), fetchFn);
+      if (!('run_id' in r)) return errorJson(400, 'compare_failed', r.error);
+      return json(r);
+    }
+    if (path === '/compare/runs' && method === 'GET') {
+      return json((await db.prepare(`SELECT run_id, MIN(ts) AS ts, MAX(cap_usd) AS cap_usd, COUNT(*) AS rows, SUM(status = 'pending') AS pending, SUM(status = 'done') AS done,
+          SUM(status = 'error') AS errors, SUM(cost_micro) AS cost_micro, COUNT(DISTINCT model_id) AS models FROM compare_runs GROUP BY run_id ORDER BY ts DESC LIMIT 30`).all()).results);
+    }
+    if (seg[0] === 'compare' && seg[1] === 'runs' && seg[2] && method === 'GET') {
+      return json((await db.prepare('SELECT * FROM compare_runs WHERE run_id = ? ORDER BY id').bind(seg[2]).all()).results);
     }
 
     if (path === '/overview') return overview(env, Math.min(parseInt(url.searchParams.get('days') ?? '30', 10) || 30, 365));
@@ -88,10 +100,25 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       await audit(env, who, 'catalog.sync', { updated: r.updated.length, warnings: r.warnings.length });
       return json(r);
     }
+    if (path === '/catalog/stats' && method === 'GET') {
+      return json((await db.prepare(`SELECT c.provider_id, p.name AS provider_name, COUNT(*) AS n FROM catalog c JOIN providers p ON p.id = c.provider_id
+        WHERE p.key_enc IS NOT NULL AND c.model NOT LIKE '%:batch' GROUP BY c.provider_id`).all()).results);
+    }
+    if (path === '/catalog/vendors' && method === 'GET') {
+      // Gyártó szerinti csoportosítás (az azonosító "gyártó/modell" alakú, pl. OpenRouteren).
+      return json((await db.prepare(`SELECT substr(c.model, 1, instr(c.model, '/') - 1) AS vendor, COUNT(*) AS n FROM catalog c JOIN providers p ON p.id = c.provider_id
+        WHERE p.key_enc IS NOT NULL AND instr(c.model, '/') > 0 AND c.model NOT LIKE '%:batch' GROUP BY vendor ORDER BY n DESC LIMIT 40`).all()).results);
+    }
     if (path === '/catalog' && method === 'GET') {
+      // Csak azoknak a szolgáltatóknak a modelljei, amelyekhez van kulcs; a :batch (késleltetett feldolgozású) változatok nem valók élő kérésekhez.
       const pid = url.searchParams.get('provider_id');
       const q = '%' + (url.searchParams.get('q') ?? '') + '%';
-      const rows = await db.prepare(`SELECT * FROM catalog WHERE (? IS NULL OR provider_id = ?) AND (model LIKE ? OR display_name LIKE ?) ORDER BY provider_id, model LIMIT 100`).bind(pid, pid, q, q).all();
+      const offset = Math.max(parseInt(url.searchParams.get('offset') ?? '0', 10) || 0, 0);
+      const rows = await db.prepare(`SELECT c.*, p.name AS provider_name,
+          EXISTS(SELECT 1 FROM models m WHERE m.provider_id = c.provider_id AND m.model = c.model) AS added
+        FROM catalog c JOIN providers p ON p.id = c.provider_id
+        WHERE p.key_enc IS NOT NULL AND c.model NOT LIKE '%:batch' AND (? IS NULL OR c.provider_id = ?) AND (c.model LIKE ? OR c.display_name LIKE ?)
+        ORDER BY c.provider_id, c.model LIMIT 50 OFFSET ?`).bind(pid, pid, q, q, offset).all();
       return json(rows.results);
     }
 

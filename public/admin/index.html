@@ -5,23 +5,28 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Longivio AI admin</title>
+<link rel="icon" type="image/svg+xml" href="/admin/logo.svg">
 <link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
 <header class="top">
   <button id="menu" class="icon" aria-label="Menü">☰</button>
-  <strong class="brand">Longivio AI</strong>
-  <span id="who" class="muted"></span> <a href="/cdn-cgi/access/logout" id="logout">Kijelentkezés</a>
+  <strong class="brand"><img src="/admin/logo.svg" alt="" width="30" height="30">Longivio AI</strong>
+  <details class="profile" id="profile"><summary aria-label="Profil"><span id="avatar">?</span></summary><div class="menu"><div id="who" class="muted"></div><a href="/cdn-cgi/access/logout">Kijelentkezés</a></div></details>
 </header>
 <div class="layout">
   <nav id="nav">
     <a href="#/">Áttekintés</a>
+    <div class="grp">Beállítás</div>
     <a href="#/providers">Szolgáltatók és kulcsok</a>
-    <a href="#/routes">Modellek és útvonalak</a>
+    <a href="#/models">Modellek</a>
+    <a href="#/tasks">Feladatok</a>
+    <a href="#/compare">Összehasonlítás</a>
+    <div class="grp">Működés</div>
     <a href="#/limits">Limitek és csomagok</a>
     <a href="#/usage">Kérések naplója</a>
     <a href="#/recipes">Receptgyorsítótár</a>
-    <a href="#/compare">Összehasonlítás</a>
+    <div class="grp">Rendszer</div>
     <a href="#/settings">Beállítások</a>
     <a href="#/audit">Riasztások és napló</a>
   </nav>
