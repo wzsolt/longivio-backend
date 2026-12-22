@@ -1,0 +1,37 @@
+import type { CallRequest, CallResult, ProviderConfig } from '../types.ts';
+import { ProviderError } from '../types.ts';
+import { getJson, postJson, type FetchFn } from './http.ts';
+
+/** OpenAI Chat Completions; az OpenAI-kompatibilis szolgáltatók (pl. OpenRouter) is ezt használják. */
+export async function callOpenAI(cfg: ProviderConfig, req: CallRequest, fetchFn: FetchFn): Promise<CallResult> {
+  const body: Record<string, unknown> = {
+    model: req.model,
+    messages: [
+      { role: 'system', content: req.system },
+      { role: 'user', content: req.user },
+    ],
+    max_completion_tokens: req.maxOutputTokens,
+  };
+  if (req.temperature != null) body.temperature = req.temperature;
+  if (req.schema) {
+    body.response_format = { type: 'json_schema', json_schema: { name: 'result', strict: true, schema: req.schema } };
+  } else {
+    body.response_format = { type: 'json_object' };
+  }
+  const base = cfg.baseUrl.replace(/\/$/, '');
+  const json = await postJson(fetchFn, `${base}/chat/completions`, {
+    authorization: `Bearer ${cfg.apiKey}`, ...(cfg.extraHeaders ?? {}),
+  }, body);
+  const choice = json?.choices?.[0];
+  const text = choice?.message?.content;
+  if (typeof text !== 'string' || !text) {
+    throw new ProviderError('bad_output', 200, `empty completion (finish_reason=${choice?.finish_reason ?? '?'})`);
+  }
+  return { text, inputTokens: json?.usage?.prompt_tokens ?? 0, outputTokens: json?.usage?.completion_tokens ?? 0 };
+}
+
+export async function listOpenAIModels(cfg: ProviderConfig, fetchFn: FetchFn): Promise<string[]> {
+  const base = cfg.baseUrl.replace(/\/$/, '');
+  const json = await getJson(fetchFn, `${base}/models`, { authorization: `Bearer ${cfg.apiKey}`, ...(cfg.extraHeaders ?? {}) });
+  return (json?.data ?? []).map((m: any) => String(m.id));
+}
