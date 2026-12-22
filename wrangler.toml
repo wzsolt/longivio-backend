@@ -2,11 +2,7 @@ name = "longivio-ai-proxy"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
 
-# Admin felület (statikus fájlok) ugyanabból a Workerből; a /admin* útvonalat Cloudflare Access védi.
-[assets]
-directory = "./public"
-binding = "ASSETS"
-run_worker_first = ["/admin/api/*", "/v1/*", "/apple/*"]
+# Az admin felület a Worker csomagjába van ágyazva (src/admin-assets.ts), és csak Access-belépéssel érhető el.
 
 [[d1_databases]]
 binding = "DB"

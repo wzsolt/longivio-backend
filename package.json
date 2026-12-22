@@ -4,12 +4,15 @@
   "type": "module",
   "version": "0.1.0",
   "scripts": {
-    "dev": "wrangler dev --local --persist-to .wrangler/state",
+    "dev": "npm run embed && wrangler dev --local --persist-to .wrangler/state",
     "db:migrate:local": "wrangler d1 migrations apply longivio-ai --local --persist-to .wrangler/state",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "demo": "node --import tsx scripts/demo.ts",
-    "smoke": "node --import tsx scripts/smoke.ts"
+    "smoke": "npm run embed && node --import tsx scripts/smoke.ts",
+    "embed": "node --import tsx scripts/embed-assets.ts",
+    "build": "npm run embed && esbuild src/index.ts --bundle --format=esm --target=es2022 --minify --outfile=dist/worker.js",
+    "fixtures": "node --import tsx scripts/gen-fixtures.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250101.0",

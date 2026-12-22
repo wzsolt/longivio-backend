@@ -1,6 +1,5 @@
 export interface Env {
   DB: D1Database;
-  ASSETS: Fetcher;
   MASTER_KEY: string;          // base64, 32 bájt: a szolgáltatói kulcsok titkosítása
   HMAC_KEY: string;            // base64: a felhasználói azonosítók álnevesítése
   ACCESS_TEAM_DOMAIN?: string;

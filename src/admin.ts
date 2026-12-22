@@ -1,6 +1,7 @@
 import type { Env, ProviderRow } from './types.ts';
 import { decryptSecret, encryptSecret } from './crypto.ts';
 import { verifyAdmin } from './auth.ts';
+import { runSelfTest, type SelfKind } from './selftest.ts';
 import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts';
 import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
@@ -20,6 +21,12 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
 
   try {
     if (path === '/me') return json({ email: who });
+    if (path === '/selftest') {
+      const reps = Math.min(Math.max(Number(url.searchParams.get('reps') ?? 1) | 0, 1), 50), kind = (url.searchParams.get('kind') ?? 'attest') as SelfKind;
+      if (!['noop', 'attest', 'jws', 'assert', 'sync'].includes(kind)) return errorJson(400, 'bad_kind', 'noop | attest | jws | assert | sync');
+      await runSelfTest(env, kind, reps);
+      return json({ kind, reps, ok: true });
+    }
 
     if (path === '/overview') return overview(env, Math.min(parseInt(url.searchParams.get('days') ?? '30', 10) || 30, 365));
 
