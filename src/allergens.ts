@@ -1,0 +1,59 @@
+/**
+ * Az EU 14 allergéncsoportja: a modell által megadott csoportnevek egységesítése és a hozzávalók alapján történő kiegészítés.
+ * A modell saját listája nem megbízható (hiányos vagy eltérő névvel), ezért a szerver a hozzávalók nevéből is következtet.
+ * Ez csak védőháló, nem helyettesíti az app saját, determinisztikus ellenőrzését, ami a végső szabály.
+ */
+export const GROUPS = ['gluten', 'crustaceans', 'eggs', 'fish', 'peanuts', 'soy', 'milk', 'nuts', 'celery', 'mustard', 'sesame', 'sulphites', 'lupin', 'molluscs'] as const;
+export type Group = (typeof GROUPS)[number];
+
+const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+
+const SYNONYMS: Record<Group, string[]> = {
+  gluten: ['gluten', 'gluten', 'bugdawheat', 'bu za', 'cereal', 'cereals', 'wheat', 'buza', 'liszt'],
+  crustaceans: ['crustaceans', 'crustacean', 'rakfelek', 'rak', 'shellfish'],
+  eggs: ['eggs', 'egg', 'tojas'],
+  fish: ['fish', 'hal'],
+  peanuts: ['peanuts', 'peanut', 'foldimogyoro'],
+  soy: ['soy', 'soya', 'soybeans', 'szoja'],
+  milk: ['milk', 'dairy', 'lactose', 'tej', 'tejtermek', 'laktoz'],
+  nuts: ['nuts', 'tree nuts', 'treenuts', 'dio', 'olajos magvak', 'olajosmagvak', 'diofelek'],
+  celery: ['celery', 'zeller'],
+  mustard: ['mustard', 'mustar'],
+  sesame: ['sesame', 'szezam'],
+  sulphites: ['sulphites', 'sulfites', 'sulphur dioxide', 'szulfit', 'kendioxid'],
+  lupin: ['lupin', 'lupine', 'csillagfurt'],
+  molluscs: ['molluscs', 'mollusks', 'puhatestuek', 'kagylo'],
+};
+
+const LOOKUP = new Map<string, Group>();
+for (const [g, list] of Object.entries(SYNONYMS) as [Group, string[]][]) for (const w of list) LOOKUP.set(norm(w), g);
+
+/** A modell által megadott csoportnevek egységesítése (tej, dairy, tejtermék → milk). Ismeretlen nevet eldob. */
+export function normalizeGroups(list: unknown): Group[] {
+  const out = new Set<Group>();
+  for (const x of Array.isArray(list) ? list : []) { const g = LOOKUP.get(norm(String(x))); if (g) out.add(g); }
+  return [...out];
+}
+
+// Hozzávaló-szavak (ékezet nélkül, részszó-egyezés). Tudatosan inkább túlérzékeny: a téves riasztás olcsóbb, mint a kihagyott allergén.
+const WORDS: Record<Group, RegExp> = {
+  gluten: /(liszt|buza|rozs|arpa|zab|kenyer|zsemle|kifli|teszta|spagetti|makaroni|galuska|nokedli|bulgur|kuszkusz|dara|korpa|morzsa|piskota|leveles|kakaos csiga|pirit|tarhonya|nudli|tortilla|pita|bagett|szeitan|seitan|sor\b)/,
+  crustaceans: /(garnela|rak\b|rakok|languszta|homar|scampi)/,
+  eggs: /(tojas|tojasfeher|tojassarga|majonez|tojaslikor)/,
+  fish: /(\bhal\b|halfile|lazac|tonhal|ponty|harcsa|pisztrang|szardinia|szardella|makrela|hering|tokehal|busa|keszeg|fogas|tengeri hal|halszosz|worcester)/,
+  peanuts: /(foldimogyoro|mogyoroajvar|mogyorovaj|peanut)/,
+  soy: /(szoja|tofu|tempeh|edamame|miso|szojaszosz|szojatej)/,
+  milk: /(\btej\b|tejfol|tejszin|\bvaj\b|vajat|sajt|joghurt|turo|kefir|mascarpone|ricotta|mozzarella|parmezan|felfujt|laktoz|habtejszin|ghee|zsiros tej|tejpor|vajkrem|tejsavo|krem sajt|cottage)/,
+  nuts: /(\bdio\b|dios|mandula|mogyoro\b|mogyoros|kesudio|pisztacia|makadam|pekan|brazil dio|mogyorokrem|marcipan|nutella|gesztenye)/,
+  celery: /(zeller|zellerlevel|zellergumo|zellermag|leveszoldseg)/,
+  mustard: /(mustar)/,
+  sesame: /(szezam|tahini|tahina)/,
+  sulphites: /(szulfit|aszalt|szaritott gyumolcs|\bbor\b|borecet|ecet)/,
+  lupin: /(csillagfurt)/,
+  molluscs: /(kagylo|tintahal|polip|csiga|osztriga|kalamari|szepia)/,
+};
+
+export function detectGroups(ingredientNames: string[]): Group[] {
+  const text = ' ' + ingredientNames.map(norm).join(' | ') + ' ';
+  return GROUPS.filter((g) => WORDS[g].test(text));
+}

@@ -4,6 +4,7 @@ import { decryptSecret } from './crypto.ts';
 import { callProvider, extraHeadersFor, type FetchFn } from './providers/index.ts';
 import { raiseAlert } from './settings.ts';
 import { costMicroUsd, validateSchema } from './util.ts';
+import { checkOutput, guardedSystem, withRefusal } from './guard.ts';
 
 interface Candidate {
   model_id: number; model: string; price_in: number; price_out: number;
@@ -14,7 +15,7 @@ export interface Attempt { provider_id: string; model: string; ok: boolean; erro
 
 export type ExecResult =
   | { ok: true; data: any; provider_id: string; model: string; attempts: Attempt[] }
-  | { ok: false; code: 'no_route' | 'all_failed'; attempts: Attempt[]; message: string };
+  | { ok: false; code: 'no_route' | 'all_failed' | 'off_topic'; attempts: Attempt[]; message: string };
 
 // Átmeneti hibák megszakítója (izolátumonként, 5 perc).
 const breaker = new Map<string, number>();
@@ -55,7 +56,7 @@ async function logAttempt(env: Env, o: ExecOptions, n: number, c: Candidate, a: 
 export async function executeTask(env: Env, o: ExecOptions): Promise<ExecResult> {
   const cands = await loadCandidates(env, o.task.id);
   const attempts: Attempt[] = [];
-  const schema = o.task.schema_json ? JSON.parse(o.task.schema_json) : null;
+  const schema = withRefusal(o.task.id, o.task.schema_json ? JSON.parse(o.task.schema_json) : null);
   const clock = o.now ?? Date.now;
   let n = 0, lastId = 0;
 
@@ -73,17 +74,20 @@ export async function executeTask(env: Env, o: ExecOptions): Promise<ExecResult>
       try {
         result = await callProvider(
           { kind: c.kind, baseUrl: c.base_url, apiKey, extraHeaders: extraHeadersFor(c.provider_id) },
-          { model: c.model, system: o.task.system_prompt, user: o.user, schema, maxOutputTokens: o.task.max_output_tokens, temperature: o.task.temperature },
+          { model: c.model, system: guardedSystem(o.task.id, o.task.system_prompt), user: o.user, schema, maxOutputTokens: o.task.max_output_tokens, temperature: o.task.temperature },
           o.fetchFn ?? fetch,
         );
         const data = parseJson(result.text);
         const bad = schema ? validateSchema(data, schema) : null;
         if (bad) throw new ProviderError('bad_output', 200, `séma: ${bad}`);
-        att.ok = true; att.latency_ms = clock() - t0;
+        const g = checkOutput(o.task.id, data);
+        att.ok = g.ok; att.latency_ms = clock() - t0;
+        if (!g.ok) att.error_class = 'off_topic';
         attempts.push(att);
         lastId = await logAttempt(env, o, n, c, att, result);
         await env.DB.prepare('UPDATE usage_log SET final = 1 WHERE id = ?').bind(lastId).run();
-        return { ok: true, data, provider_id: c.provider_id, model: c.model, attempts };
+        if (!g.ok) return { ok: false, code: 'off_topic', attempts, message: 'témán kívüli vagy érvénytelen válasz' };
+        return { ok: true, data: g.data, provider_id: c.provider_id, model: c.model, attempts };
       } catch (e) {
         const pe = e instanceof ProviderError ? e : new ProviderError('transient', 0, (e as Error).message);
         att.error_class = pe.cls; att.http_status = pe.httpStatus; att.latency_ms = clock() - t0;

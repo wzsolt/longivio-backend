@@ -354,6 +354,8 @@ async function pageCompare() {
       <div class="row"><label>Költségplafon (USD) <input id="cp-cap" type="number" step="0.1" min="0.01" max="20" value="0.5" style="width:6em"></label><button class="primary" id="cp-new">Indítás</button></div></details>
     <h2>Futások</h2><div id="cp-runs"></div><div id="cp-view"></div>`;
   let active = null;               // a most éppen ezen az oldalon futó futás
+  let lastRows = [], lastRun = '';
+  const download = (name, type, text) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
   const alive = () => document.body.contains($('#cp-runs'));
   const renderRuns = (list) => {
     $('#cp-runs').innerHTML = list.length ? `<div class="panel scroll"><table><tr><th>Mikor</th><th>Modell</th><th>Kész / összes</th><th>Költség</th><th></th></tr>${list.map((r) => `<tr><td>${when(r.ts)}</td><td>${r.models}</td>
@@ -373,6 +375,8 @@ async function pageCompare() {
     rows.filter((r) => r.status !== 'pending').forEach((r) => { const k = `${r.provider}/${r.model}`; const b = by[k] || (by[k] = { n: 0, ok: 0, ms: 0, cost: 0, err: 0 }); b.n++; b.ms += r.latency_ms || 0; b.cost += r.cost_micro; if (r.ok) b.ok++; if (r.status === 'error') b.err++; });
     $('#cp-view').innerHTML = `<h2>Eredmény</h2><div class="panel scroll"><table><tr><th>Modell</th><th>Hibátlan / futott</th><th>Átlagos idő</th><th>Költség / kérés</th></tr>${Object.entries(by).map(([k, b]) => `<tr><td>${esc(k)}</td><td>${b.ok} / ${b.n}${b.err ? ` <span class="badge bad">${b.err} hiba</span>` : ''}</td><td>${(b.ms / b.n / 1000).toFixed(1)} mp</td><td>${usdTxt(b.cost / b.n)} (${money(b.cost / b.n)})</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Még nincs kész kérés.</td></tr>'}</table></div>
       <h2>Részletek</h2><div class="panel scroll"><table><tr><th>Modell</th><th>Kérés</th><th>Eredmény</th><th>Idő</th><th>Token be/ki</th><th>Költség</th><th>Ellenőrzések</th></tr>${rows.map(detail).join('')}</table></div>`;
+    lastRows = rows; lastRun = run_id;
+    $('#cp-view').insertAdjacentHTML('afterbegin', '<div class="row"><button id="cp-exp-json">Exportálás (JSON, teljes válaszokkal)</button><button id="cp-exp-csv">Exportálás (CSV, összegzés)</button></div>');
     return rows;
   };
   const drive = async (run_id) => {
@@ -406,7 +410,17 @@ async function pageCompare() {
   const pend = runs.find((r) => r.pending);
   if (runs.length) await showRun((pend || runs[0]).run_id);
   if (pend) $('#cp-view').insertAdjacentHTML('afterbegin', `<div class="panel" style="border-color:var(--warn)"><strong>Megszakadt futás.</strong> ${pend.pending} kérés még hátra van. <button class="primary" data-go="${esc(pend.run_id)}" id="cp-resume">Folytatás</button></div>`);
-  $('#cp-view').addEventListener('click', (e) => { if (e.target.id === 'cp-resume') drive(e.target.dataset.go); });
+  $('#cp-view').addEventListener('click', (e) => {
+    if (e.target.id === 'cp-resume') drive(e.target.dataset.go);
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    if (e.target.id === 'cp-exp-json') download(`osszehasonlitas-${stamp}.json`, 'application/json', JSON.stringify(lastRows.map((r) => ({ ...r, checks: r.checks_json ? JSON.parse(r.checks_json) : [], checks_json: undefined })), null, 2));
+    if (e.target.id === 'cp-exp-csv') {
+      const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const head = ['modell', 'kérés', 'állapot', 'hibátlan', 'idő_ms', 'token_be', 'token_ki', 'költség_usd', 'receptek', 'sikertelen_ellenőrzések', 'hiba'];
+      const lines = lastRows.map((r) => [`${r.provider}/${r.model}`, r.case_id, r.status, r.ok ? 'igen' : 'nem', r.latency_ms, r.in_tokens, r.out_tokens, (r.cost_micro / 1e6).toFixed(6), r.recipes, (r.checks_json ? JSON.parse(r.checks_json) : []).filter((c) => !c.ok).map((c) => c.name + (c.detail ? ` (${c.detail})` : '')).join('; '), r.error].map(q).join(','));
+      download(`osszehasonlitas-${stamp}.csv`, 'text/csv;charset=utf-8', '\ufeff' + [head.map(q).join(','), ...lines].join('\n'));
+    }
+  });
 }
 
 const routes = { compare: pageCompare, models: pageModels, tasks: pageTasks, '': pageOverview, providers: pageProviders, routes: pageTasks, limits: pageLimits, usage: () => pageUsage(), recipes: () => pageRecipes(), settings: pageSettings, audit: pageAudit };

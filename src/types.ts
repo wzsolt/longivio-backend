@@ -57,7 +57,8 @@ export type ErrorClass =
   | 'billing'      // elfogyott a kredit / kvóta
   | 'transient'    // átmeneti (429, 5xx, időtúllépés)
   | 'rejected'     // a szolgáltató elutasította a kérést (pl. séma nem támogatott)
-  | 'bad_output';  // a válasz nem érvényes JSON / séma
+  | 'bad_output'   // a válasz nem érvényes JSON / séma
+  | 'off_topic';   // a válasz témán kívüli (témakorlát)
 
 export class ProviderError extends Error {
   constructor(public cls: ErrorClass, public httpStatus: number, message: string) {

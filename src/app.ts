@@ -3,6 +3,7 @@ import { authenticateApp } from './auth.ts';
 import { issueChallenge, registerDevice } from './identity.ts';
 import { getAllowance, recentRequestCount, release, reserve } from './quota.ts';
 import { executeTask } from './router.ts';
+import { OFF_TOPIC_MESSAGE, precheckInput } from './guard.ts';
 import { cacheRecipes, sanitizeParams } from './recipes.ts';
 import { getSetting } from './settings.ts';
 import { errorJson, json, nextWeekStart, weekKey } from './util.ts';
@@ -43,8 +44,13 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
   let body: any;
   try { body = JSON.parse(new TextDecoder().decode(bodyBytes)); } catch { return errorJson(400, 'bad_json', 'érvénytelen JSON'); }
   const language = typeof body?.language === 'string' ? body.language.slice(0, 8) : 'hu';
-  const user = JSON.stringify({ language, params: body?.params ?? {}, input: body?.input ?? null });
+  // Témakorlát 1. réteg: a recept-feladatnál csak ismert paraméterek mennek a modellig (a szabad szöveg külön, rövidítve),
+  // és a nyilvánvaló kijátszási kísérletek már a modellhívás előtt elutasításra kerülnek.
+  const free = typeof body?.input === 'string' ? body.input.slice(0, 600) : (body?.input ?? null);
+  const params = taskId === 'recipe_generate' ? sanitizeParams(body?.params) : (body?.params ?? {});
+  const user = JSON.stringify({ language, params, input: free });
   if (user.length > task.max_input_chars) return errorJson(413, 'too_large', 'a kérés túl nagy');
+  if (!precheckInput(user)) return json({ error: { code: 'off_topic', message: OFF_TOPIC_MESSAGE } }, 422);
 
   const budget = parseFloat(await getSetting(env, 'monthly_budget_usd', '0'));
   if (budget > 0) {
@@ -68,6 +74,9 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
 
   const requestId = crypto.randomUUID();
   const res = await executeTask(env, { task, user, requestId, principalId: id.principalId, planId: id.planId, fetchFn });
+  if (!res.ok && res.code === 'off_topic') {
+    return json({ error: { code: 'off_topic', message: OFF_TOPIC_MESSAGE }, request_id: requestId }, 422);   // a keretet ilyenkor is levonjuk: a modell dolgozott
+  }
   if (!res.ok) {
     await release(env, id.principalId, taskId, ms, reservation);
     return json({ error: { code: 'ai_unavailable', message: 'az AI most nem érhető el, nem vontunk le keretet' }, request_id: requestId }, 503);
