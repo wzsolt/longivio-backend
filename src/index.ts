@@ -16,6 +16,7 @@ export default {
       const a = ADMIN_ASSETS[url.pathname === '/admin' || url.pathname === '/admin/' ? '/admin/index.html' : url.pathname];
       return a ? new Response(a.body, { headers: { 'content-type': a.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } }) : errorJson(404, 'not_found', 'ismeretlen útvonal');
     }
+    if (url.pathname === '/') return new Response(null, { status: 302, headers: { location: '/admin/', 'cache-control': 'no-store' } });
     if (url.pathname.startsWith('/v1/')) return handleApp(req, env, url, ctx);
     if (url.pathname === '/apple/notify') return errorJson(501, 'not_implemented', 'App Store Server Notifications V2: később');
     if (url.pathname === '/healthz') return new Response('ok');

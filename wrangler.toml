@@ -17,9 +17,9 @@ migrations_dir = "migrations"
 crons = ["15 4 * * *"]
 
 [vars]
-# Az élesben beállított értékek a Cloudflare-ben vannak; a telepítés `--keep-vars` kapcsolóval nem írja felül őket.
+# FIGYELEM: a telepítés ezekkel az értékekkel írja felül az éles változókat, ezért itt a valódi értékek állnak.
 ACCESS_TEAM_DOMAIN = "divine-dream-5412.cloudflareaccess.com"
-ACCESS_AUD = ""           # az Access alkalmazás AUD címkéje (élesben a Cloudflare-ben)
+ACCESS_AUD = "dba01ace9dff41e1ed4536d30a66ca969acef4da2975eaae807d4c164c6e2475"   # az Access alkalmazás AUD címkéje (nem titok; üresen a Worker minden admin kérést elutasít)
 APP_ID = "83Z6BFRY5A.app.longivio"
 BUNDLE_ID = "app.longivio"
 # Titkok (wrangler secret put): MASTER_KEY (base64, 32 bájt), HMAC_KEY (base64), ALERT_WEBHOOK_URL (opcionális)
