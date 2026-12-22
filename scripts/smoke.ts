@@ -129,6 +129,12 @@ try {
   assert.equal((await A('/overview?days=7')).j.sync.at, lastBefore, 'a napi futás nem indított teljes szinkront');
   await A('/settings', 'PUT', { sync_interval_days: '7' });
 
+  // 8d) modell-összehasonlítás: egy hívás, költségszámolás, plafon
+  assert.equal((await A('/compare/cases')).j.length, 5);
+  const cr = (await A('/compare/run', 'POST', { model_id: okm.id, case_id: 'c1', cap_usd: 1, reset: true })).j;
+  assert.equal(cr.model, 'ok-model'); assert.ok(typeof cr.cost_micro === 'number' && Array.isArray(cr.checks), JSON.stringify(cr));
+  assert.equal((await A('/compare/run', 'POST', { model_id: okm.id, case_id: 'nincs', cap_usd: 1 })).status, 400);
+
   // 9) admin statikus oldal
   const page = await fetch(`http://127.0.0.1:${PORT}/admin/`); assert.equal(page.status, 200); assert.match(await page.text(), /Longivio AI admin/);
   // 10) App Attest + StoreKit az igazi (nem fejlesztői) úton, tesztgyökerekkel
