@@ -140,7 +140,7 @@ async function pageProviders() {
   view.innerHTML = `<h1>Szolgáltatók és API-kulcsok</h1>
     <p class="muted">A kulcsot csak beírni lehet, visszaolvasni nem: titkosítva tárolódik, itt az utolsó 4 karaktere látszik.</p>
     ${list.map((p) => `<div class="panel prov" data-id="${esc(p.id)}">
-      <h3>${esc(p.name)} <span class="muted">(${esc(p.id)} · ${esc(p.kind)})</span> ${stBadge(p.status)} ${p.enabled ? '<span class="badge ok">bekapcsolva</span>' : '<span class="badge warn">kikapcsolva</span>'}</h3>
+      <h3>${esc(p.name)}${['openai', 'anthropic', 'gemini', 'openrouter'].includes(p.id) ? '' : ` <span class="muted">(${esc(p.id)} · ${esc(p.kind)})</span>`} ${stBadge(p.status)} ${p.enabled ? '<span class="badge ok">bekapcsolva</span>' : '<span class="badge warn">kikapcsolva</span>'}</h3>
       ${p.status_detail ? `<div class="muted">${esc(p.status_detail)}</div>` : ''}
       <details><summary class="muted">Haladó: alap-URL</summary><div class="row"><label>Alap-URL <input class="base" size="40" value="${esc(p.base_url)}"></label><button data-a="saveurl">Mentés</button></div></details>
       <div class="row"><label>API-kulcs <input class="key" type="password" autocomplete="off" placeholder="${p.has_key ? '•••• ' + esc(p.key_last4 || '') : 'nincs beállítva'}" size="34"></label>
@@ -250,7 +250,7 @@ async function pageLimits() {
   view.innerHTML = `<h1>Limitek és csomagok</h1>
     <p class="muted">Heti keret csomagonként és feladatonként (naptári hét, hétfő 00:00 UTC-től). A bővítő kredit ezen felül fogy. A kezdőértékek csak helyfoglalók, a végleges számok tulajdonosi döntésre várnak.</p>
     <div class="panel scroll"><table><tr><th>Csomag</th><th>AI elérhető</th>${tasks.map((t) => `<th>${esc(t.label)}</th>`).join('')}<th></th></tr>
-    ${pl.plans.map((p) => `<tr data-plan="${esc(p.id)}"><td>${esc(p.label)} <span class="muted">(${esc(p.id)})</span></td><td><input type="checkbox" class="en" ${p.ai_enabled ? 'checked' : ''}></td>
+    ${pl.plans.map((p) => `<tr data-plan="${esc(p.id)}"><td>${esc(p.label)} <span class="muted">(${esc(p.id)})</span></td><td><input type="checkbox" class="switch en" ${p.ai_enabled ? 'checked' : ''}></td>
       ${tasks.map((t) => `<td><input type="number" min="0" max="1000" data-t="${esc(t.id)}" value="${lim(p.id, t.id)}"></td>`).join('')}<td><button class="primary" data-a="save">Mentés</button></td></tr>`).join('')}</table></div>
     <h2>App Store termékek</h2>
     <div class="panel scroll"><table><tr><th>Termékazonosító</th><th>Típus</th><th>Csomag</th><th class="n">Kredit</th><th></th></tr>
@@ -276,7 +276,7 @@ async function pageUsage(offset = 0, f = {}) {
     <div class="row"><label>Napok <select id="f-d">${[1, 7, 30, 90].map((d) => `<option ${String(d) === String(f.days || 7) ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
       <label>Feladat <select id="f-t"><option value="">mind</option><option>recipe_generate</option><option>menu_chat</option><option>import_cleanup</option></select></label>
       <label>Eredmény <select id="f-o"><option value="">mind</option><option value="1">sikeres</option><option value="0">sikertelen</option></select></label>
-      <label><input type="checkbox" id="f-a" ${f.all ? 'checked' : ''}> minden próbálkozás</label><button id="f-go">Szűrés</button></div>
+      <label><input type="checkbox" class="switch" id="f-a" ${f.all ? 'checked' : ''}> minden próbálkozás</label><button id="f-go">Szűrés</button></div>
     <p class="muted">${fmt.format(r.total)} sor. Tartalom (prompt, válasz) nincs naplózva; a felhasználó csak álnévvel szerepel.</p>
     <div class="panel scroll"><table><tr><th>Idő</th><th>Felhasználó</th><th>Csomag</th><th>Feladat</th><th>Szolgáltató / modell</th><th>Eredmény</th><th class="n">Token be/ki</th><th class="n">Költség</th><th class="n">Válaszidő</th></tr>
     ${r.rows.map((x) => `<tr><td>${when(x.ts)}</td><td><code>${esc((x.principal_id || '').slice(0, 8))}</code></td><td>${esc(x.plan_id)}</td><td>${esc(x.task_id)}</td><td>${esc(x.provider_id)} / ${esc(x.model)}</td>
@@ -310,10 +310,10 @@ async function pageRecipes(offset = 0, status = '') {
 async function pageSettings() {
   const [s, tasks] = await Promise.all([api('/settings'), api('/tasks')]);
   view.innerHTML = `<h1>Beállítások</h1>
-    <div class="panel"><div class="row"><label><input type="checkbox" id="s-en" ${s.ai_enabled === '1' ? 'checked' : ''}> AI bekapcsolva (globális kapcsoló)</label></div>
-    <div class="row"><label><input type="checkbox" id="s-open" ${s.open_pro_for_attested === '1' ? 'checked' : ''}> Tesztelő mód: a hitelesített eszköz vásárlás nélkül is „Tesztelő" csomagot kap (TestFlight idejére; élesítéskor kapcsold ki)</label></div>
-    <div class="row"><label><input type="checkbox" id="s-sbx" ${s.allow_sandbox_receipts === '1' ? 'checked' : ''}> Sandbox (TestFlight) tranzakciók elfogadása</label></div>
-    <div class="row"><label><input type="checkbox" id="s-dev" ${s.allow_dev_attest === '1' ? 'checked' : ''}> Fejlesztői App Attest környezet elfogadása (Xcode-ból telepített build)</label></div>
+    <div class="panel"><div class="row"><label><input type="checkbox" class="switch" id="s-en" ${s.ai_enabled === '1' ? 'checked' : ''}> AI bekapcsolva (globális kapcsoló)</label></div>
+    <div class="row"><label><input type="checkbox" class="switch" id="s-open" ${s.open_pro_for_attested === '1' ? 'checked' : ''}> Tesztelő mód: a hitelesített eszköz vásárlás nélkül is „Tesztelő" csomagot kap (TestFlight idejére; élesítéskor kapcsold ki)</label></div>
+    <div class="row"><label><input type="checkbox" class="switch" id="s-sbx" ${s.allow_sandbox_receipts === '1' ? 'checked' : ''}> Sandbox (TestFlight) tranzakciók elfogadása</label></div>
+    <div class="row"><label><input type="checkbox" class="switch" id="s-dev" ${s.allow_dev_attest === '1' ? 'checked' : ''}> Fejlesztői App Attest környezet elfogadása (Xcode-ból telepített build)</label></div>
     <div class="row"><label>USD → Ft árfolyam <input id="s-fx" type="number" step="any" value="${esc(s.usd_huf)}"></label>
       <label>Kérés / perc / felhasználó <input id="s-rate" type="number" value="${esc(s.rate_per_min)}"></label>
       <label>Havi költségplafon (USD, 0 = nincs) <input id="s-bud" type="number" step="any" value="${esc(s.monthly_budget_usd)}"></label>
@@ -326,7 +326,7 @@ async function pageSettings() {
       <label>Rendszer-prompt<textarea class="sp">${esc(t.system_prompt)}</textarea></label>
       <label>Kimeneti JSON-séma<textarea class="sc">${esc(t.schema_json || '')}</textarea></label>
       <div class="row"><label>Max kimeneti token <input class="mo" type="number" value="${t.max_output_tokens}"></label><label>Max bemenet (karakter) <input class="mi" type="number" value="${t.max_input_chars}"></label>
-        <label><input type="checkbox" class="cr" ${t.cache_recipes ? 'checked' : ''}> receptek mentése a gyorsítótárba</label><button class="primary" data-a="save">Mentés</button></div></div>`).join('')}`;
+        <label><input type="checkbox" class="switch cr" ${t.cache_recipes ? 'checked' : ''}> receptek mentése a gyorsítótárba</label><button class="primary" data-a="save">Mentés</button></div></div>`).join('')}`;
   $('#s-save').onclick = () => act(async () => { await api('/settings', { method: 'PUT', body: { ai_enabled: $('#s-en').checked ? '1' : '0', open_pro_for_attested: $('#s-open').checked ? '1' : '0', allow_sandbox_receipts: $('#s-sbx').checked ? '1' : '0', allow_dev_attest: $('#s-dev').checked ? '1' : '0', usd_huf: $('#s-fx').value, rate_per_min: $('#s-rate').value, monthly_budget_usd: $('#s-bud').value, retention_days: $('#s-ret').value, retire_warn_days: $('#s-warn').value, sync_interval_days: $('#s-sync').value } }); });
   view.querySelectorAll('[data-task]').forEach((box) => box.addEventListener('click', (e) => {
     if (e.target.dataset?.a !== 'save') return;
@@ -349,8 +349,8 @@ async function pageCompare() {
   view.innerHTML = `<h1>Modell-összehasonlítás</h1>
     <p class="muted">Valódi magyar receptkérésekkel futtatja a kiválasztott modelleket (a Receptgenerálás prompt és séma szerint). Az eredmények mentődnek: elhagyhatod az oldalt, később visszatérhetsz, és a megszakadt futás folytatható. Minden hívás valódi költséget jelent, a plafon elérésekor a futás leáll.</p>
     <details class="panel" ${runs.length ? '' : 'open'}><summary><strong>Új összehasonlítás indítása</strong></summary>
-      <h3>Modellek</h3>${usable.map((m) => `<label style="display:block"><input type="checkbox" class="cm" value="${m.id}"> ${esc(m.provider_name)} / ${esc(m.model)} <span class="muted">· $${m.price_in}/${m.price_out} (be/ki, 1M token)</span></label>`).join('') || '<p class="muted">Nincs felvett modell. Vegyél fel egyet a <a href="#/models">Modellek</a> oldalon.</p>'}
-      <h3>Kérések</h3>${cases.map((c) => `<label style="display:block"><input type="checkbox" class="cc" value="${esc(c.id)}" checked> ${esc(c.label)}</label>`).join('')}
+      <h3>Modellek</h3>${usable.map((m) => `<label class="opt"><input type="checkbox" class="cm" value="${m.id}"> ${esc(m.provider_name)} / ${esc(m.model)} <span class="muted">· $${m.price_in}/${m.price_out} (be/ki, 1M token)</span></label>`).join('') || '<p class="muted">Nincs felvett modell. Vegyél fel egyet a <a href="#/models">Modellek</a> oldalon.</p>'}
+      <h3>Kérések</h3>${cases.map((c) => `<label class="opt"><input type="checkbox" class="cc" value="${esc(c.id)}" checked> ${esc(c.label)}</label>`).join('')}
       <div class="row"><label>Költségplafon (USD) <input id="cp-cap" type="number" step="0.1" min="0.01" max="20" value="0.5" style="width:6em"></label><button class="primary" id="cp-new">Indítás</button></div></details>
     <h2>Futások</h2><div id="cp-runs"></div><div id="cp-view"></div>`;
   let active = null;               // a most éppen ezen az oldalon futó futás
