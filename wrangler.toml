@@ -1,5 +1,7 @@
 name = "longivio-ai-proxy"
 main = "src/index.ts"
+workers_dev = false
+preview_urls = false
 compatibility_date = "2025-01-01"
 
 # Az admin felület a Worker csomagjába van ágyazva (src/admin-assets.ts), és csak Access-belépéssel érhető el.
@@ -7,8 +9,7 @@ compatibility_date = "2025-01-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "longivio-ai"
-# A telepítéskor (tulajdonosi lépés) a `wrangler d1 create longivio-ai` adja az azonosítót.
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "2e599370-2488-4221-b847-b77ec3f9941c"
 migrations_dir = "migrations"
 
 [triggers]
@@ -16,7 +17,10 @@ migrations_dir = "migrations"
 crons = ["15 4 * * *"]
 
 [vars]
-ACCESS_TEAM_DOMAIN = ""   # pl. longivio.cloudflareaccess.com
-ACCESS_AUD = ""           # az Access alkalmazás AUD címkéje
+# Az élesben beállított értékek a Cloudflare-ben vannak; a telepítés `--keep-vars` kapcsolóval nem írja felül őket.
+ACCESS_TEAM_DOMAIN = "divine-dream-5412.cloudflareaccess.com"
+ACCESS_AUD = ""           # az Access alkalmazás AUD címkéje (élesben a Cloudflare-ben)
+APP_ID = "83Z6BFRY5A.app.longivio"
+BUNDLE_ID = "app.longivio"
 # Titkok (wrangler secret put): MASTER_KEY (base64, 32 bájt), HMAC_KEY (base64), ALERT_WEBHOOK_URL (opcionális)
 # Csak helyi fejlesztéshez (.dev.vars): ADMIN_DEV=1, DEV_AUTH=1

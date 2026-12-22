@@ -32,7 +32,7 @@ const SRC_HU = { anthropic_api: 'Anthropic API', openrouter: 'OpenRouter API', l
 const retireTxt = (m) => m.retires_at ? `${new Date(m.retires_at).toISOString().slice(0, 10)} (${dayDiff(m.retires_at)} nap)<div class="muted">${esc(SRC_HU[m.retire_source] || m.retire_source || '')}</div>` : '<span class="muted">nincs ismert</span>';
 async function syncNow(btn, reload) {
   btn.disabled = true; btn.textContent = 'Szinkronizálás…';
-  try { const r = await api('/catalog/sync', { method: 'POST' }); toast(`Kész: ${r.models} modell, ${r.updated.length} ár frissítve, ${r.warnings.length} figyelmeztetés` + (r.errors.length ? `, hiba: ${r.errors.join('; ')}` : '')); reload(); }
+  try { const r = await api('/catalog/sync', { method: 'POST' }); toast(`Kész: ${r.listed || 0} modell a szolgáltatók listáján, ${r.models} felvett modell ellenőrizve, ${r.updated.length} ár frissítve, ${r.warnings.length} figyelmeztetés` + (r.errors.length ? `, hiba: ${r.errors.join('; ')}` : '')); reload(); }
   catch (e) { toast('Hiba: ' + e.message); btn.disabled = false; btn.textContent = 'Szinkronizálás most'; }
 }
 
@@ -173,7 +173,7 @@ async function pageRoutes() {
       <td>${stBadge(m.status)}<div class="muted">${esc(m.status_detail || '')}</div></td>
       <td><button data-a="save">Mentés</button> ${m.status !== 'ok' ? '<button data-a="reset">Újra enged.</button>' : ''} <button data-a="del" class="danger">Törlés</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">Még nincs modell. Szinkronizáld a katalógust, majd válassz az alábbi űrlapon.</td></tr>'}</table></div>
     <h2>Új modell</h2><div class="panel"><div class="row"><select id="nm-p">${provs.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select>
-      <input id="nm-m" list="nm-list" placeholder="modell-azonosító (válassz vagy írd be)" size="30" autocomplete="off"><datalist id="nm-list"></datalist><input id="nm-l" placeholder="címke" size="12">
+      <input id="nm-m" placeholder="keress a modellek közt (pl. claude, gpt, gemini) vagy írd be az azonosítót" size="30" autocomplete="off"><span id="nm-cnt" class="muted"></span><select id="nm-list" size="8" style="width:100%;max-width:100%;margin:.4rem 0"></select><input id="nm-l" placeholder="címke" size="12">
       <input id="nm-i" type="number" step="any" placeholder="USD/1M be (üres = auto)"><input id="nm-o" type="number" step="any" placeholder="USD/1M ki"><button id="nm-add" class="primary">Hozzáadás</button></div>
       <p class="muted">Az árat üresen hagyva a rendszer automatikusan tölti ki és frissíti (OpenRouter: saját API; Anthropic: modell-API a kivezetéshez, az árhoz a LiteLLM közösségi katalógus; OpenAI és Gemini: LiteLLM katalógus). Ha beírsz egy árat, az kézi marad.</p></div>
     <h2>Feladatok útvonalai</h2>
@@ -188,7 +188,14 @@ async function pageRoutes() {
     if (a === 'del' && confirm('Törlöd a modellt és az útvonalakból is?')) act(async () => { await api(`/models/${id}`, { method: 'DELETE' }); pageRoutes(); });
   }));
   $('#sync').onclick = (e) => syncNow(e.target, pageRoutes);
-  const fillList = async () => { const l = await api('/catalog?provider_id=' + encodeURIComponent($('#nm-p').value)); $('#nm-list').innerHTML = l.map((c) => `<option value="${esc(c.model)}">${esc(c.display_name || '')}${c.price_in != null ? ' · $' + (+c.price_in.toFixed(3)) + '/' + (+c.price_out.toFixed(3)) : ''}</option>`).join(''); };
+  let fillT; const fillList = async () => {
+    const q = $('#nm-m').value.trim();
+    const l = await api('/catalog?provider_id=' + encodeURIComponent($('#nm-p').value) + '&q=' + encodeURIComponent(q));
+    $('#nm-cnt').textContent = l.length ? ` ${l.length}${l.length >= 100 ? '+' : ''} találat` : ' nincs találat: nyomd meg a „Katalógus frissítése" gombot';
+    $('#nm-list').innerHTML = l.map((c) => `<option value="${esc(c.model)}">${esc(c.model)}${c.display_name ? ' (' + esc(c.display_name) + ')' : ''}${c.price_in != null ? ' · $' + (+c.price_in.toFixed(3)) + '/' + (+c.price_out.toFixed(3)) : ''}</option>`).join('');
+  };
+  $('#nm-list').onchange = () => { $('#nm-m').value = $('#nm-list').value; };
+  $('#nm-m').oninput = () => { clearTimeout(fillT); fillT = setTimeout(() => fillList().catch(() => {}), 250); };
   $('#nm-p').onchange = fillList; fillList().catch(() => {});
   $('#nm-add').onclick = () => act(async () => { await api('/models', { method: 'POST', body: { provider_id: $('#nm-p').value, model: $('#nm-m').value, label: $('#nm-l').value, ...($('#nm-i').value ? { price_in: parseFloat($('#nm-i').value), price_out: parseFloat($('#nm-o').value) || 0 } : {}) } }); pageRoutes(); });
   view.querySelectorAll('[data-task]').forEach((box) => {
@@ -279,7 +286,8 @@ async function pageSettings() {
       <label>Kérés / perc / felhasználó <input id="s-rate" type="number" value="${esc(s.rate_per_min)}"></label>
       <label>Havi költségplafon (USD, 0 = nincs) <input id="s-bud" type="number" step="any" value="${esc(s.monthly_budget_usd)}"></label>
       <label>Napló megőrzése (nap) <input id="s-ret" type="number" value="${esc(s.retention_days)}"></label>
-      <label>Kivezetés-jelzés küszöbei (nap) <input id="s-warn" value="${esc(s.retire_warn_days)}" size="10"></label></div>
+      <label>Kivezetés-jelzés küszöbei (nap) <input id="s-warn" value="${esc(s.retire_warn_days)}" size="10"></label>
+      <label>Modell-lista és árak frissítése (naponként; alap: 7) <input id="s-sync" type="number" min="1" max="30" value="${esc(s.sync_interval_days || '7')}" style="width:5em"></label></div>
     <button class="primary" id="s-save">Mentés</button></div>
     <h2>Feladatok: promptok és séma</h2>
     ${tasks.map((t) => `<div class="panel prov" data-task="${esc(t.id)}"><h3>${esc(t.label)} <span class="muted">(${esc(t.id)})</span></h3>
@@ -287,7 +295,7 @@ async function pageSettings() {
       <label>Kimeneti JSON-séma<textarea class="sc">${esc(t.schema_json || '')}</textarea></label>
       <div class="row"><label>Max kimeneti token <input class="mo" type="number" value="${t.max_output_tokens}"></label><label>Max bemenet (karakter) <input class="mi" type="number" value="${t.max_input_chars}"></label>
         <label><input type="checkbox" class="cr" ${t.cache_recipes ? 'checked' : ''}> receptek mentése a gyorsítótárba</label><button class="primary" data-a="save">Mentés</button></div></div>`).join('')}`;
-  $('#s-save').onclick = () => act(async () => { await api('/settings', { method: 'PUT', body: { ai_enabled: $('#s-en').checked ? '1' : '0', open_pro_for_attested: $('#s-open').checked ? '1' : '0', allow_sandbox_receipts: $('#s-sbx').checked ? '1' : '0', allow_dev_attest: $('#s-dev').checked ? '1' : '0', usd_huf: $('#s-fx').value, rate_per_min: $('#s-rate').value, monthly_budget_usd: $('#s-bud').value, retention_days: $('#s-ret').value, retire_warn_days: $('#s-warn').value } }); });
+  $('#s-save').onclick = () => act(async () => { await api('/settings', { method: 'PUT', body: { ai_enabled: $('#s-en').checked ? '1' : '0', open_pro_for_attested: $('#s-open').checked ? '1' : '0', allow_sandbox_receipts: $('#s-sbx').checked ? '1' : '0', allow_dev_attest: $('#s-dev').checked ? '1' : '0', usd_huf: $('#s-fx').value, rate_per_min: $('#s-rate').value, monthly_budget_usd: $('#s-bud').value, retention_days: $('#s-ret').value, retire_warn_days: $('#s-warn').value, sync_interval_days: $('#s-sync').value } }); });
   view.querySelectorAll('[data-task]').forEach((box) => box.addEventListener('click', (e) => {
     if (e.target.dataset?.a !== 'save') return;
     act(() => api('/tasks/' + box.dataset.task, { method: 'PUT', body: { system_prompt: $('.sp', box).value, schema_json: $('.sc', box).value || null, max_output_tokens: parseInt($('.mo', box).value, 10), max_input_chars: parseInt($('.mi', box).value, 10), cache_recipes: $('.cr', box).checked } }));

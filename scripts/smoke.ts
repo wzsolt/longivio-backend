@@ -123,6 +123,12 @@ try {
   const exp = (await A('/models')).j.find((m: any) => m.model === 'expired-model'); assert.equal(exp.status, 'gone', 'lejárt kivezetési dátum után kihagyva');
   assert.ok((await A('/alerts')).j.some((a: any) => a.kind === 'model_gone' && a.detail.includes('expired-model')));
 
+  // 8c) napi futás: frissen szinkronizálva csak a tárolt dátumokból dolgozik (nincs hálózati szinkron), az eredmény nem íródik át
+  const lastBefore = (await A('/overview?days=7')).j.sync.at;
+  assert.equal((await A('/selftest?kind=sync&reps=1', 'POST')).status, 200);
+  assert.equal((await A('/overview?days=7')).j.sync.at, lastBefore, 'a napi futás nem indított teljes szinkront');
+  await A('/settings', 'PUT', { sync_interval_days: '7' });
+
   // 9) admin statikus oldal
   const page = await fetch(`http://127.0.0.1:${PORT}/admin/`); assert.equal(page.status, 200); assert.match(await page.text(), /Longivio AI admin/);
   // 10) App Attest + StoreKit az igazi (nem fejlesztői) úton, tesztgyökerekkel

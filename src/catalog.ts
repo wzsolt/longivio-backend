@@ -87,15 +87,15 @@ export function litellmKeys(kind: string, providerId: string, model: string): st
   return [model];
 }
 
-export interface SyncResult { providers: number; models: number; updated: string[]; warnings: string[]; errors: string[]; }
+export interface SyncResult { providers: number; models: number; listed: number; updated: string[]; warnings: string[]; errors: string[]; }
 
 /**
  * Napi szinkron: modell-listák, árak és kivezetési dátumok frissítése, kivezetés előzetes jelzése, tartalék-ellenőrzés.
  * Adatforrások: Anthropic (modell-API: lifecycle, retires_at), OpenRouter (modell-API: ár, expiration_date),
  * OpenAI és Gemini (a modell-lista csak azonosítókat ad; ár és kivezetés a LiteLLM közösségi katalógusból).
  */
-export async function syncCatalog(env: Env, fetchFn: FetchFn = fetch, nowMs = Date.now()): Promise<SyncResult> {
-  const res: SyncResult = { providers: 0, models: 0, updated: [], warnings: [], errors: [] };
+export async function syncCatalog(env: Env, fetchFn: FetchFn = fetch, nowMs = Date.now(), full = true): Promise<SyncResult> {
+  const res: SyncResult = { providers: 0, models: 0, listed: 0, updated: [], warnings: [], errors: [] };
   const providers = (await env.DB.prepare('SELECT * FROM providers WHERE enabled = 1 AND key_enc IS NOT NULL').all<ProviderRow>()).results;
   const configured = (await env.DB.prepare('SELECT * FROM models').all<any>()).results;
   const rich = new Map<string, Map<string, RichModel>>();
@@ -113,14 +113,15 @@ export async function syncCatalog(env: Env, fetchFn: FetchFn = fetch, nowMs = Da
       continue;
     }
     if (list.length === 0) continue;
+    res.listed += list.length;
     rich.set(p.id, new Map(list.map((m) => [m.id, m])));
-    // katalógus a választólistához
-    await env.DB.batch(list.slice(0, 1500).map((m) => env.DB.prepare(
+    // katalógus a választólistához (csak kézi frissítéskor: az ütemezett futás nem tölti a teljes listát)
+    if (full) await env.DB.batch(list.slice(0, 1500).map((m) => env.DB.prepare(
       `INSERT INTO catalog (provider_id, model, display_name, price_in, price_out, retires_at, lifecycle, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(provider_id, model) DO UPDATE SET display_name = excluded.display_name, price_in = excluded.price_in, price_out = excluded.price_out,
          retires_at = excluded.retires_at, lifecycle = excluded.lifecycle, seen_at = excluded.seen_at`,
     ).bind(p.id, m.id, m.display ?? null, m.price_in ?? null, m.price_out ?? null, m.retires_at ?? null, m.lifecycle ?? null, nowMs)));
-    await env.DB.prepare('DELETE FROM catalog WHERE provider_id = ? AND seen_at < ?').bind(p.id, nowMs).run();
+    if (full) await env.DB.prepare('DELETE FROM catalog WHERE provider_id = ? AND seen_at < ?').bind(p.id, nowMs).run();
   }
 
   const warnDays = (await getSetting(env, 'retire_warn_days', '30,14,7,1')).split(',').map((x) => parseInt(x, 10)).filter((x) => x > 0).sort((a, b) => b - a);
@@ -181,21 +182,7 @@ export async function syncCatalog(env: Env, fetchFn: FetchFn = fetch, nowMs = Da
       await raiseAlert(env, 'model_gone', `${label}: a kivezetési dátum elmúlt (${new Date(retires ?? nowMs).toISOString().slice(0, 10)}), a proxy a tartalék modellre váltott.`);
       continue;
     }
-    // előzetes jelzés: küszöbönként egyszer
-    if (retires != null && retires > nowMs && m.status === 'ok') {
-      const days = Math.ceil((retires - nowMs) / DAY);
-      const crossed = warnDays.filter((t) => days <= t);
-      const tNow = crossed.length ? Math.min(...crossed) : null;
-      if (tNow != null && (m.last_warned_days == null || tNow < m.last_warned_days)) {
-        const used = (await env.DB.prepare('SELECT COUNT(*) AS n FROM routes WHERE model_id = ?').bind(m.id).first<{ n: number }>())?.n ?? 0;
-        const msg = `${label} kivezetésre kerül ${new Date(retires).toISOString().slice(0, 10)}-án (${days} nap múlva; forrás: ${retireSource}).${used ? ' Útvonalban használatos: cseréld időben, vagy ellenőrizd a tartalékot.' : ''}`;
-        await raiseAlert(env, 'retiring_soon', msg);
-        await env.DB.prepare('UPDATE models SET last_warned_days = ? WHERE id = ?').bind(tNow, m.id).run();
-        res.warnings.push(msg);
-      }
-    } else if (retires == null && m.last_warned_days != null) {
-      await env.DB.prepare('UPDATE models SET last_warned_days = NULL WHERE id = ?').bind(m.id).run();
-    }
+    await warnRetiring(env, m, label, retires, retireSource, nowMs, warnDays, res.warnings);
   }
 
   // tartalék-ellenőrzés: minden feladatnak legyen legalább két egészséges, nem hamarosan kivezetett modellje
@@ -207,6 +194,49 @@ export async function syncCatalog(env: Env, fetchFn: FetchFn = fetch, nowMs = Da
   await setSetting(env, 'last_sync_at', String(nowMs));
   await setSetting(env, 'last_sync_result', JSON.stringify({ providers: res.providers, models: res.models, updated: res.updated.length, warnings: res.warnings.length, errors: res.errors }));
   return res;
+}
+
+
+/** Előzetes kivezetési jelzés küszöbönként egyszer (a tárolt dátum alapján, hálózat nélkül is hívható). */
+export async function warnRetiring(env: Env, m: any, label: string, retires: number | null | undefined, retireSource: string | null | undefined,
+  nowMs: number, warnDays: number[], warnings: string[]): Promise<void> {
+  // előzetes jelzés: küszöbönként egyszer
+    if (retires != null && retires > nowMs && m.status === 'ok') {
+      const days = Math.ceil((retires - nowMs) / DAY);
+      const crossed = warnDays.filter((t) => days <= t);
+      const tNow = crossed.length ? Math.min(...crossed) : null;
+      if (tNow != null && (m.last_warned_days == null || tNow < m.last_warned_days)) {
+        const used = (await env.DB.prepare('SELECT COUNT(*) AS n FROM routes WHERE model_id = ?').bind(m.id).first<{ n: number }>())?.n ?? 0;
+        const msg = `${label} kivezetésre kerül ${new Date(retires).toISOString().slice(0, 10)}-án (${days} nap múlva; forrás: ${retireSource}).${used ? ' Útvonalban használatos: cseréld időben, vagy ellenőrizd a tartalékot.' : ''}`;
+        await raiseAlert(env, 'retiring_soon', msg);
+        await env.DB.prepare('UPDATE models SET last_warned_days = ? WHERE id = ?').bind(tNow, m.id).run();
+        warnings.push(msg);
+      }
+    } else if (retires == null && m.last_warned_days != null) {
+      await env.DB.prepare('UPDATE models SET last_warned_days = NULL WHERE id = ?').bind(m.id).run();
+    }
+}
+
+/** Napi, hálózat nélküli ellenőrzés: a már tárolt kivezetési dátumok és a tartalék-kockázatok. */
+export async function dailyRetireCheck(env: Env, nowMs = Date.now()): Promise<string[]> {
+  const warnings: string[] = [];
+  const warnDays = (await getSetting(env, 'retire_warn_days', '30,14,7,1')).split(',').map((x) => parseInt(x, 10)).filter((x) => x > 0).sort((a, b) => b - a);
+  const rows = (await env.DB.prepare("SELECT m.*, p.id AS pid FROM models m JOIN providers p ON p.id = m.provider_id WHERE m.retires_at IS NOT NULL AND m.status = 'ok'").all<any>()).results;
+  for (const m of rows) {
+    const label = `${m.pid}/${m.model}`;
+    if (m.retires_at <= nowMs) {
+      await env.DB.prepare("UPDATE models SET status = 'gone', status_detail = 'a kivezetési dátum elmúlt', last_checked_at = ? WHERE id = ?").bind(nowMs, m.id).run();
+      await raiseAlert(env, 'model_gone', `${label}: a kivezetési dátum elmúlt (${new Date(m.retires_at).toISOString().slice(0, 10)}), a proxy a tartalék modellre váltott.`);
+      continue;
+    }
+    await warnRetiring(env, m, label, m.retires_at, m.retire_source, nowMs, warnDays, warnings);
+  }
+  for (const w of await routeRisks(env, nowMs)) {
+    const dup = await env.DB.prepare('SELECT 1 FROM alerts WHERE kind = ? AND detail = ? AND ts > ?').bind(w.kind, w.message, nowMs - 7 * DAY).first();
+    if (!dup) await raiseAlert(env, w.kind, w.message);
+    warnings.push(w.message);
+  }
+  return warnings;
 }
 
 function retiresSource(r: RichModel): string { return r.source === 'provider_list' ? 'litellm' : r.source; }
