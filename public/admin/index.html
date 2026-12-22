@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Longivio AI admin</title>
+<link rel="stylesheet" href="/admin/style.css">
+</head>
+<body>
+<header class="top">
+  <button id="menu" class="icon" aria-label="Menü">☰</button>
+  <strong class="brand">Longivio AI</strong>
+  <span id="who" class="muted"></span>
+</header>
+<div class="layout">
+  <nav id="nav">
+    <a href="#/">Áttekintés</a>
+    <a href="#/providers">Szolgáltatók és kulcsok</a>
+    <a href="#/routes">Modellek és útvonalak</a>
+    <a href="#/limits">Limitek és csomagok</a>
+    <a href="#/usage">Kérések naplója</a>
+    <a href="#/recipes">Receptgyorsítótár</a>
+    <a href="#/settings">Beállítások</a>
+    <a href="#/audit">Riasztások és napló</a>
+  </nav>
+  <main id="view" aria-live="polite"></main>
+</div>
+<div id="toast" role="status"></div>
+<script src="/admin/app.js" defer></script>
+</body>
+</html>

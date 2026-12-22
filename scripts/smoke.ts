@@ -1,0 +1,170 @@
+// Helyi füstteszt: mock szolgáltató + `wrangler dev --local` + végigfuttatott folyamat. Nem hív valódi AI-t.
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import assert from 'node:assert/strict';
+
+const PORT = 8787, MOCK = 8799;
+const RECIPES = { recipes: [{ title: 'Gulyásleves', servings: 4, time_minutes: 90, ingredients: [{ name: 'marhahús', amount: 500, unit: 'g' }, { name: 'hagyma', amount: 2, unit: 'db' }],
+  steps: ['Főzd meg.'], meal_types: ['lunch', 'soup'], tags: ['hagyományos'], contains_allergen_groups: ['celery'] }] };
+
+const mock = createServer((req, res) => {
+  let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+    const send = (s: number, o: unknown) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    const iso = (d: number) => new Date(Date.now() + d * 864e5).toISOString().slice(0, 10);
+    if (req.url?.endsWith('/litellm.json')) return send(200, { sample_spec: {}, 'openrouter/successor-model': { input_cost_per_token: 9e-6, output_cost_per_token: 9e-6, deprecation_date: iso(60) } });
+    if (req.url?.endsWith('/models')) return send(200, { data: [ // a gone-model nincs a listán
+      { id: 'ok-model', name: 'OK', pricing: { prompt: '0.0000004', completion: '0.0000012' }, expiration_date: iso(20) },
+      { id: 'successor-model', name: 'Utód', pricing: { prompt: '0.000002', completion: '0.000006' }, expiration_date: null },
+      { id: 'expired-model', name: 'Lejárt', pricing: { prompt: '0.000001', completion: '0.000001' }, expiration_date: iso(-1) }] });
+    const j = b ? JSON.parse(b) : {};
+    if (j.model === 'gone-model') return send(404, { error: { message: 'The model `gone-model` has been deprecated', code: 'model_not_found' } });
+    send(200, { choices: [{ message: { content: JSON.stringify(RECIPES) } }], usage: { prompt_tokens: 1200, completion_tokens: 800 } });
+  });
+}).listen(MOCK);
+
+import { makeAssertion, makeAttestation, makeJws, makePki, enc } from '../test/fixtures.ts';
+const APP_ID = '83Z6BFRY5A.app.longivio', BUNDLE = 'app.longivio';
+const pkiA = makePki(), pkiJ = makePki('1.2.840.113635.100.6.2.1');
+const TEST_ROOTS = JSON.stringify({ attest: Buffer.from(pkiA.root).toString('base64'), g3: Buffer.from(pkiJ.root).toString('base64') });
+const env = `TEST_ROOTS=${TEST_ROOTS}\nAPP_ID=${APP_ID}\nBUNDLE_ID=${BUNDLE}\nMASTER_KEY=${Buffer.alloc(32, 3).toString('base64')}\nHMAC_KEY=${Buffer.alloc(32, 5).toString('base64')}\nADMIN_DEV=1\nDEV_AUTH=1\n`;
+await import('node:fs').then((fs) => fs.writeFileSync('.dev.vars', env));
+const sh = (cmd: string) => new Promise<void>((ok, bad) => { const p = spawn(cmd, { shell: true, stdio: 'inherit' }); p.on('exit', (c) => (c ? bad(new Error(cmd)) : ok())); });
+await sh('rm -rf .wrangler/state && npx wrangler d1 migrations apply longivio-ai --local --persist-to .wrangler/state');
+const dev = spawn('npx', ['wrangler', 'dev', '--local', '--persist-to', '.wrangler/state', '--port', String(PORT)], { stdio: ['ignore', 'pipe', 'pipe'] });
+let log = ''; dev.stdout.on('data', (d) => (log += d)); dev.stderr.on('data', (d) => (log += d));
+const stop = () => { dev.kill('SIGTERM'); mock.close(); };
+
+const A = (p: string, method = 'GET', body?: unknown) => fetch(`http://127.0.0.1:${PORT}/admin/api${p}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, j: await r.json() as any }));
+const V = (p: string, plan: string, user: string, body?: unknown) => fetch(`http://127.0.0.1:${PORT}/v1${p}`, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', 'x-dev-plan': plan, 'x-dev-principal': user }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, j: await r.json() as any }));
+
+try {
+  for (let i = 0; i < 60 && !log.includes('Ready on'); i++) await new Promise((r) => setTimeout(r, 500));
+  assert.ok(log.includes('Ready on'), 'wrangler dev nem indult el:\n' + log.slice(-800));
+
+  assert.equal((await V('/ai/recipe_generate', 'pro_monthly', 'u1', {})).status, 503, 'útvonal nélkül nem futhat');
+  await A('/providers/openrouter', 'PUT', { base_url: `http://127.0.0.1:${MOCK}/v1`, enabled: true });
+  assert.equal((await A('/providers/openrouter/key', 'PUT', { key: 'sk-or-teszt-0000' })).status, 200);
+  const provs = (await A('/providers')).j; const or = provs.find((p: any) => p.id === 'openrouter');
+  assert.equal(or.has_key, true); assert.equal(or.key_last4, '0000'); assert.equal('key_enc' in or, false, 'a kulcs nem szivároghat az API-n');
+  await A('/models', 'POST', { provider_id: 'openrouter', model: 'gone-model', price_in: 1, price_out: 2 });
+  await A('/models', 'POST', { provider_id: 'openrouter', model: 'ok-model', price_in: 0.5, price_out: 1.5 });
+  const models = (await A('/models')).j; const gone = models.find((m: any) => m.model === 'gone-model'), okm = models.find((m: any) => m.model === 'ok-model');
+  await A('/tasks/recipe_generate/routes', 'PUT', { model_ids: [gone.id, okm.id] });
+
+  await A('/settings', 'PUT', { rate_per_min: '60' });
+
+  // 1) kivezetett modell -> automatikus átváltás, riasztás, költség a második modellre
+  const r1 = await V('/ai/recipe_generate', 'pro_monthly', 'u1', { language: 'hu', params: { meal_types: ['lunch'], avoid_groups: ['gluten'], note: 'Kovács Anna', servings: 4 } });
+  assert.equal(r1.status, 200, JSON.stringify(r1.j)); assert.equal(r1.j.data.recipes[0].title, 'Gulyásleves');
+  assert.equal(r1.j.remaining.weekly_left, 4);
+  assert.equal(JSON.stringify(r1.j).includes('ok-model'), false, 'az app nem látja a modellnevet');
+  const m2 = (await A('/models')).j; assert.equal(m2.find((m: any) => m.model === 'gone-model').status, 'gone');
+  assert.ok((await A('/alerts')).j.some((a: any) => a.kind === 'model_gone'));
+  const usage = (await A('/usage?final=0')).j.rows; assert.equal(usage.length, 2, 'két próbálkozás naplózva');
+  const okRow = usage.find((u: any) => u.ok === 1); assert.equal(okRow.in_tokens, 1200); assert.equal(okRow.cost_usd_micro, Math.round(1200 * 0.5 + 800 * 1.5));
+  assert.equal(JSON.stringify(usage).includes('Gulyás'), false, 'tartalom nincs a naplóban');
+
+  // 2) receptgyorsítótár: paraméterek fehérlistázva, felhasználóhoz nem köthető
+  await new Promise((r) => setTimeout(r, 300));
+  const rec = (await A('/recipes')).j; assert.equal(rec.total, 1);
+  const params = JSON.parse(rec.rows[0].params_json); assert.deepEqual(params.avoid_groups, ['gluten']); assert.equal('note' in params, false);
+  assert.equal(JSON.stringify(rec.rows[0]).includes('u1'), false);
+  const cached = await V('/recipes/cached?language=hu&meal_type=lunch&avoid=celery', 'pro_monthly', 'u2'); assert.equal(cached.j.recipes.length, 0, 'celeres recept kiszűrve');
+  assert.equal((await V('/recipes/cached?language=hu&meal_type=lunch', 'pro_monthly', 'u2')).j.recipes.length, 1);
+
+  // 3) heti keret: 5 a pro_monthly-nak, a 6. már 402; az ingyenes csomag sosem fut
+  for (let i = 0; i < 4; i++) assert.equal((await V('/ai/recipe_generate', 'pro_monthly', 'u1', { params: {} })).status, 200);
+  const over = await V('/ai/recipe_generate', 'pro_monthly', 'u1', { params: {} }); assert.equal(over.status, 402); assert.equal(over.j.error.code, 'quota_exceeded');
+  assert.equal((await V('/ai/recipe_generate', 'free', 'u3', { params: {} })).status, 402);
+  const cfg = await V('/config', 'pro_monthly', 'u1'); assert.equal(cfg.j.tasks.recipe_generate.weekly_left, 0);
+
+  // 4) kredit-csomag: admin jóváírás után a heti keret felett is fut
+  await A('/principals/u1/credits', 'POST', { delta: 2, note: 'teszt' });
+  assert.equal((await V('/ai/recipe_generate', 'pro_monthly', 'u1', { params: {} })).status, 200);
+  assert.equal((await V('/config', 'pro_monthly', 'u1')).j.tasks.recipe_generate.credits, 1);
+
+  // 5) limit módosítása az adminban érvényesül
+  await A('/limits', 'PUT', { plan_id: 'pro_monthly', task_id: 'recipe_generate', per_week: 7 });
+  assert.equal((await V('/ai/recipe_generate', 'pro_monthly', 'u1', { params: {} })).status, 200);
+
+  // 6) sebességkorlát
+  await A('/settings', 'PUT', { rate_per_min: '3' });
+  assert.equal((await V('/ai/recipe_generate', 'pro_monthly', 'u1', { params: {} })).status, 429);
+  await A('/settings', 'PUT', { rate_per_min: '60' });
+
+  // 7) statisztika és teszt végpont
+  const ov = (await A('/overview?days=7')).j; assert.ok(ov.totals.requests >= 7); assert.ok(ov.totals.cost_micro > 0); assert.ok(ov.daily.length >= 1);
+  const t = (await A('/providers/openrouter/test', 'POST')).j; assert.equal(t.ok, true); assert.deepEqual(t.missing_models, ['gone-model']);
+
+  // 8) globális kapcsoló
+  await A('/settings', 'PUT', { ai_enabled: '0' });
+  assert.equal((await V('/ai/recipe_generate', 'pro_monthly', 'u1', { params: {} })).status, 503);
+
+  // 8b) katalógus-szinkron: árak, kivezetés-jelzés, tartalék-ellenőrzés
+  await A('/settings', 'PUT', { ai_enabled: '1', litellm_url: `http://127.0.0.1:${MOCK}/litellm.json` });
+  const s1 = (await A('/catalog/sync', 'POST')).j; assert.deepEqual(s1.errors, [], JSON.stringify(s1));
+  assert.ok(s1.warnings.some((w: string) => w.includes('ok-model') && w.includes('kivezetésre')), 'kivezetés előre jelezve');
+  assert.ok(s1.warnings.some((w: string) => w.includes('nincs tartalék')), 'tartalék hiánya jelezve');
+  const okAfter = (await A('/models')).j.find((m: any) => m.model === 'ok-model'); assert.equal(okAfter.price_mode, 'manual'); assert.equal(okAfter.price_in, 0.5, 'kézi ár nem íródik felül');
+  assert.ok(okAfter.retires_at > Date.now() && okAfter.retire_source === 'openrouter');
+  assert.ok((await A('/alerts')).j.some((a: any) => a.kind === 'retiring_soon'));
+  assert.ok((await A('/catalog?provider_id=openrouter&q=succ')).j.some((c: any) => c.model === 'successor-model' && c.price_in === 2));
+  await A('/models', 'POST', { provider_id: 'openrouter', model: 'successor-model' }); // ár nélkül: automatikus
+  const succ = (await A('/models')).j.find((m: any) => m.model === 'successor-model'); assert.equal(succ.price_mode, 'auto'); assert.equal(succ.price_in, 2); assert.equal(succ.price_out, 6);
+  await A('/tasks/recipe_generate/routes', 'PUT', { model_ids: [okm.id, succ.id] });
+  const ov2 = (await A('/overview?days=7')).j; const rk = ov2.risks.find((r: any) => r.task_id === 'recipe_generate'); assert.ok(rk && rk.message.includes('hamarosan'), 'két modell van, de az egyik hamarosan kivezetik: kockázat marad');
+  assert.ok(ov2.retiring.some((m: any) => m.model === 'ok-model'));
+  await A(`/models/${okm.id}`, 'PUT', { price_mode: 'auto' });
+  const s2 = (await A('/catalog/sync', 'POST')).j; assert.ok(s2.updated.some((u: string) => u.includes('ok-model')), 'automatikus ár frissült');
+  assert.equal((await A('/models')).j.find((m: any) => m.model === 'ok-model').price_in, 0.4);
+  assert.equal((await A('/models')).j.find((m: any) => m.model === 'successor-model').retire_source, 'litellm', 'a kivezetési dátum a közösségi katalógusból');
+  await A('/models', 'POST', { provider_id: 'openrouter', model: 'expired-model' });
+  await A('/catalog/sync', 'POST');
+  const exp = (await A('/models')).j.find((m: any) => m.model === 'expired-model'); assert.equal(exp.status, 'gone', 'lejárt kivezetési dátum után kihagyva');
+  assert.ok((await A('/alerts')).j.some((a: any) => a.kind === 'model_gone' && a.detail.includes('expired-model')));
+
+  // 8c) napi futás: frissen szinkronizálva csak a tárolt dátumokból dolgozik (nincs hálózati szinkron), az eredmény nem íródik át
+  const lastBefore = (await A('/overview?days=7')).j.sync.at;
+  assert.equal((await A('/selftest?kind=sync&reps=1', 'POST')).status, 200);
+  assert.equal((await A('/overview?days=7')).j.sync.at, lastBefore, 'a napi futás nem indított teljes szinkront');
+  await A('/settings', 'PUT', { sync_interval_days: '7' });
+
+  // 9) admin statikus oldal
+  const page = await fetch(`http://127.0.0.1:${PORT}/admin/`); assert.equal(page.status, 200); assert.match(await page.text(), /Longivio AI admin/);
+  // 10) App Attest + StoreKit az igazi (nem fejlesztői) úton, tesztgyökerekkel
+  await A('/products', 'PUT', { product_id: 'app.longivio.pro.monthly', kind: 'subscription', plan_id: 'pro_monthly' });
+  await A('/settings', 'PUT', { rate_per_min: '600', open_pro_for_attested: '1', allow_sandbox_receipts: '1' });
+  const raw = (path: string, init: RequestInit) => fetch(`http://127.0.0.1:${PORT}${path}`, init).then(async (r) => ({ status: r.status, j: await r.json() as any }));
+  assert.equal((await raw('/v1/config', {})).j.error.code, 'attestation_required');
+  const ch = (await raw('/v1/challenge', {})).j.challenge as string;
+  const att = makeAttestation(pkiA, { appId: APP_ID, challenge: new Uint8Array(Buffer.from(ch, 'base64')) });
+  const bad = await raw('/v1/attest', { method: 'POST', body: JSON.stringify({ key_id: att.keyId, attestation: Buffer.from(att.attestation).toString('base64'), challenge: 'AAAA' }) });
+  assert.equal(bad.j.error.code, 'bad_challenge');
+  assert.equal((await raw('/v1/ai/recipe_generate', { method: 'POST', headers: { 'x-app-key': att.keyId, 'x-app-assertion': 'AAAA' }, body: '{}' })).j.error.code, 'unknown_device');
+  const ok = await raw('/v1/attest', { method: 'POST', body: JSON.stringify({ key_id: att.keyId, attestation: Buffer.from(att.attestation).toString('base64'), challenge: ch }) });
+  assert.equal(ok.status, 200, JSON.stringify(ok.j));
+  assert.equal((await raw('/v1/attest', { method: 'POST', body: JSON.stringify({ key_id: att.keyId, attestation: Buffer.from(att.attestation).toString('base64'), challenge: ch }) })).j.error.code, 'bad_challenge', 'a kihívás egyszer használható');
+  let ctr = 0;
+  const signed = async (method: string, path: string, bodyStr: string, jws?: string, counter = ++ctr) => {
+    const a = makeAssertion(att.key, APP_ID, enc(`${method} ${path}\n${bodyStr}`), counter);
+    return raw(path, { method, headers: { 'x-app-key': att.keyId, 'x-app-assertion': Buffer.from(a).toString('base64'), ...(jws ? { 'x-app-transaction': jws } : {}), 'content-type': 'application/json' }, ...(method === 'POST' ? { body: bodyStr } : {}) });
+  };
+  const body = JSON.stringify({ params: {} });
+  const t1 = await signed('POST', '/v1/ai/recipe_generate', body); assert.equal(t1.status, 200, JSON.stringify(t1.j));
+  assert.equal((await signed('GET', '/v1/config', '')).j.plan, 'tester', 'előfizetés nélkül a tesztelő csomag');
+  const replay = await signed('GET', '/v1/config', '', undefined, 1); assert.equal(replay.j.error.code, 'assertion_failed', 'újrajátszott számláló elutasítva');
+  const payload = { transactionId: '1', originalTransactionId: '777', bundleId: BUNDLE, productId: 'app.longivio.pro.monthly', expiresDate: Date.now() + 864e5, environment: 'Sandbox' };
+  const good = makeJws(payload, { pki: pkiJ }).jws;
+  const c2 = await signed('GET', '/v1/config', '', good); assert.equal(c2.j.plan, 'pro_monthly', 'érvényes előfizetés');
+  assert.equal((await signed('GET', '/v1/config', '', good)).j.plan, 'pro_monthly', 'gyorsítótárból is');
+  const other = makeJws({ ...payload, productId: 'app.longivio.unknown' }, { pki: pkiJ }).jws; assert.equal((await signed('GET', '/v1/config', '', other)).j.plan, 'tester', 'ismeretlen termék nem ad Pro-t');
+  const wrongBundle = makeJws({ ...payload, bundleId: 'x.y' }, { pki: pkiJ }).jws; assert.equal((await signed('GET', '/v1/config', '', wrongBundle)).j.plan, 'tester');
+  const expired = makeJws({ ...payload, expiresDate: Date.now() - 1000 }, { pki: pkiJ }).jws; assert.equal((await signed('GET', '/v1/config', '', expired)).j.plan, 'tester');
+  const forged = good.split('.'); forged[1] = Buffer.from(JSON.stringify({ ...payload, originalTransactionId: '1' })).toString('base64url');
+  assert.equal((await signed('GET', '/v1/config', '', forged.join('.'))).j.plan, 'tester', 'hamisított JWS nem érvényes');
+  await A('/settings', 'PUT', { open_pro_for_attested: '0' });
+  assert.equal((await signed('GET', '/v1/config', '')).j.plan, 'free', 'tesztelő mód kikapcsolva: ingyenes');
+  assert.equal((await signed('POST', '/v1/ai/recipe_generate', body)).status, 402);
+  assert.equal((await signed('GET', '/v1/config', '', good)).j.plan, 'pro_monthly');
+  console.log('\nSMOKE OK');
+} catch (e) { console.error('\nSMOKE HIBA', e); process.exitCode = 1; } finally { stop(); }
