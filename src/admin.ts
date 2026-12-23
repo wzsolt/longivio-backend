@@ -385,7 +385,7 @@ async function overview(env: Env, days: number): Promise<Response> {
     db.prepare('SELECT latency_ms FROM usage_log WHERE ts >= ? AND ok = 1 ORDER BY latency_ms LIMIT 20000').bind(since).all<{ latency_ms: number }>(),
     db.prepare(`SELECT principal_id, plan_id, COUNT(*) AS requests, SUM(cost_usd_micro) AS cost_micro, SUM(in_tokens + out_tokens) AS tokens
         FROM usage_log WHERE ts >= ? AND final = 1 GROUP BY principal_id ORDER BY cost_micro DESC LIMIT 10`).bind(since).all(),
-    db.prepare('SELECT * FROM alerts ORDER BY id DESC LIMIT 8').all(),
+    db.prepare('SELECT * FROM alerts WHERE dismissed = 0 ORDER BY id DESC LIMIT 8').all(),
   ]);
   const l = lat.results.map((r) => r.latency_ms);
   const pct = (p: number) => (l.length ? l[Math.min(l.length - 1, Math.floor(l.length * p))] : null);

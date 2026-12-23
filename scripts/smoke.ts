@@ -163,6 +163,7 @@ try {
 
   const bd = (await A('/badges')).j; assert.ok(Number.isInteger(bd.recipes) && Number.isInteger(bd.alerts), 'jelvények'); assert.ok(bd.recipes >= 1, 'az új recept jelvényt ad');
   const al0 = (await A('/alerts')).j; assert.ok(al0.length > 0); assert.equal((await A('/alerts/' + al0[0].id, 'DELETE')).status, 200);
+  assert.ok(!(await A('/overview?days=7')).j.alerts.some((x: any) => x.id === al0[0].id), 'a törölt riasztás az Áttekintésen sem látszik');
   assert.equal((await A('/alerts')).j.length, al0.length - 1, 'a törölt riasztás eltűnik a listából');
   assert.equal((await A('/alerts/seen', 'POST')).status, 200); assert.equal((await A('/badges')).j.alerts, 0, 'megnyitás után nincs olvasatlan riasztás');
 
