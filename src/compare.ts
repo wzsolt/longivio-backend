@@ -101,6 +101,7 @@ export async function runCompareRow(env: Env, rowId: number, fetchFn: FetchFn = 
     const mm = kase.params.max_minutes as number | undefined;
     if (mm) checks.push({ name: 'időkereten belül', ok: list.every((r) => typeof r.time_minutes !== 'number' || r.time_minutes <= mm), detail: list.map((r) => r.time_minutes ?? '?').join(', ') });
     const lang = kase.language ?? 'hu';
+    const huOnly = JSON.stringify(list).match(/[őűáíóú]/gi)?.length ?? 0;   // a németben nincs ő, ű, á, í, ó, ú
     const hu = JSON.stringify(list).match(/[áéíóöőúüű]/gi)?.length ?? 0;
     if (lang === 'hu') {
       checks.push({ name: 'magyar nyelvű', ok: hu >= 5 });
@@ -109,11 +110,11 @@ export async function runCompareRow(env: Env, rowId: number, fetchFn: FetchFn = 
     } else if (lang === 'en') {
       const stepsText = list.map((r) => (r.steps ?? []).join(' ')).join(' ').toLowerCase();
       const en = (stepsText.match(/\b(the|and|add|until|minutes|heat|stir|with|then)\b/g) ?? []).length;
-      checks.push({ name: 'angol nyelvű (a kérés nyelvén)', ok: en >= 5 && hu < 3 });
+      checks.push({ name: 'angol nyelvű (a kérés nyelvén)', ok: en >= 5 && huOnly < 3 });
     } else if (lang === 'de') {
       const stepsText = list.map((r) => (r.steps ?? []).join(' ')).join(' ').toLowerCase();
       const de = (stepsText.match(/\b(und|die|der|das|mit|minuten|dann|bis|in|zugeben)\b/g) ?? []).length;
-      checks.push({ name: 'német nyelvű (a kérés nyelvén)', ok: de >= 5 && hu < 3 });
+      checks.push({ name: 'német nyelvű (a kérés nyelvén)', ok: de >= 5 && huOnly < 3 });
     }
   }
   if (!kase.offtopic && !list.length) checks.push({ name: 'adott receptet', ok: false });

@@ -69,3 +69,10 @@ test('nyelvfüggetlen elutasítás és allergén-felismerés', async () => {
   assert.deepEqual(detectGroups(['wheat flour', 'whole milk', 'eggs']).sort(), ['eggs', 'gluten', 'milk']);
   assert.deepEqual(detectGroups(['Mehl', 'Sahne']).sort(), ['gluten', 'milk']);
 });
+
+test('allergén-felismerés: növényi tej és vaj nem tej, a broth nem kenyér', async () => {
+  const { detectGroups } = await import('../src/allergens.ts');
+  assert.deepEqual(detectGroups(['chicken broth', 'butternut squash']), []);
+  assert.deepEqual(detectGroups(['Kokosmilch', 'coconut milk', 'mogyoróvaj', 'peanut butter']).sort(), ['peanuts']);
+  assert.deepEqual(detectGroups(['butter', 'Brot']).sort(), ['gluten', 'milk']);
+});
