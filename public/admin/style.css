@@ -195,3 +195,5 @@ td.act .icon-btn{margin-left:2px}
 .gallery figcaption{display:flex;flex-direction:column;gap:4px;padding:10px 12px;font-size:13px;position:relative}
 .gallery figcaption .icon-btn{position:absolute;right:8px;top:8px}
 .gallery img.zoom{cursor:zoom-in}
+.cmp-models{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:6px 16px;margin:10px 0}
+.cmp-img{width:200px;aspect-ratio:3/2;object-fit:cover;border-radius:8px;display:block;cursor:zoom-in;background:#000}

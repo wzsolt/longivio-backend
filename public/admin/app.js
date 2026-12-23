@@ -5,7 +5,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const view = $('#view');
 let HUF = 360;
 
+let lastWrite = null;   // az utolsó író kérés: ebből adja az act() a műveletnek megfelelő visszajelzést
 async function api(path, opts = {}) {
+  if (opts.method && opts.method !== 'GET') lastWrite = { method: opts.method, path, body: opts.body || {} };
   const r = await fetch('/admin/api' + path, {
     method: opts.method || 'GET',
     headers: { 'content-type': 'application/json' },
@@ -88,7 +90,20 @@ async function refreshBadges() {
     document.querySelectorAll('[data-badge]').forEach((el) => { const n = b[el.dataset.badge] || 0; el.textContent = n > 99 ? '99+' : n; el.hidden = !n; });
   } catch { /* a jelvény nem létfontosságú */ }
 }
-async function act(fn, ok = 'Mentve') { try { await fn(); toast(ok); refreshBadges(); } catch (e) { toast('Hiba: ' + e.message); } }
+function writeMessage(w) {
+  if (!w) return 'Kész';
+  const b = w.body || {};
+  if (w.method === 'DELETE') return /\/key$/.test(w.path) ? 'Kulcs törölve' : 'Törölve';
+  if (typeof b.enabled === 'boolean') return b.enabled ? 'Bekapcsolva' : 'Kikapcsolva';
+  if (typeof b.ai_enabled === 'boolean') return b.ai_enabled ? 'Bekapcsolva' : 'Kikapcsolva';
+  if (b.recipe_image_enabled != null) return b.recipe_image_enabled === '1' ? 'Mentve, a funkció be van kapcsolva' : 'Mentve, a funkció ki van kapcsolva';
+  if (b.status === 'approved') return 'Jóváhagyva';
+  if (b.status === 'hidden') return 'Elrejtve';
+  if (/\/(reset|test|dismiss|seen)/.test(w.path)) return 'Kész';
+  if (w.method === 'POST') return /^\/(models|providers|products)$/.test(w.path) ? 'Hozzáadva' : 'Kész';
+  return 'Mentve';
+}
+async function act(fn, ok) { lastWrite = null; try { await fn(); toast(ok || writeMessage(lastWrite)); refreshBadges(); } catch (e) { toast('Hiba: ' + e.message); } }
 
 const fmt = new Intl.NumberFormat('hu-HU');
 const usd = (micro) => (micro || 0) / 1e6;
@@ -473,19 +488,50 @@ async function pageImages() {
     <p class="muted">AI-kép a mentett receptekhez, az app gombnyomásra kéri. A közös gyorsítótárbeli recept képe egyszer készül és közös; a felhasználó saját vagy importált receptjének képe nem marad a szerveren. Kikapcsolt állapotban az app el sem mutatja a gombot.</p>
     <div class="panel"><div class="row"><label><input type="checkbox" class="switch" id="im-en" ${c.enabled ? 'checked' : ''}> Receptkép funkció bekapcsolva</label>
       ${d.ai_binding ? '' : '<span class="badge bad">nincs Workers AI kötés</span>'}</div>
-      <div class="row"><label>Képmodell (Workers AI) <select id="im-model">${d.models.map((m) => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)} · ~${m.est_usd.toFixed(4)} USD/kép${m.paid ? ' · FIZETŐS tartomány' : ''}</option>`).join('')}</select></label>
+      <div class="row"><label>Képmodell <select id="im-model">${['Workers AI', 'OpenRouter'].map((g) => { const ms = d.models.filter((m) => m.provider === g); return ms.length ? `<optgroup label="${g}">${ms.map((m) => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)} · ${m.est_usd == null ? 'ár: ismeretlen' : '~' + m.est_usd.toFixed(4) + ' USD/kép'}${m.paid ? ' · FIZETŐS tartomány' : ''}</option>`).join('')}</optgroup>` : ''; }).join('')}</select></label><button id="im-or" type="button">OpenRouter modellek frissítése</button>
         <label class="imsz">Szélesség <input id="im-w" type="number" style="width:6em" value="${c.width}"></label><label class="imsz">Magasság <input id="im-h" type="number" style="width:6em" value="${c.height}"></label></div>
       <div class="row"><label>Napi képkorlát (db, egész szerver) <input id="im-max" type="number" style="width:7em" value="${c.dailyMax}"></label>
         <label>Napi költségkorlát (USD) <input id="im-usd" type="number" step="any" style="width:7em" value="${c.dailyUsd}"></label>
         <label>Közös képek tárolása (legfeljebb db) <input id="im-store" type="number" style="width:7em" value="${c.storeMax}"></label></div>
-      <p class="muted" id="im-note"></p><p class="muted">Ma: ${d.today.count} kép, becsült költség ${d.today.cost_usd.toFixed(4)} USD (a napi korlát UTC-éjfélkor nullázódik, mint a Cloudflare napi ingyenes kerete). Becsült ár / kép (a kiválasztott modellel): ${d.est_cost_usd.toFixed(5)} USD (listaár). Tárolt képek: ${d.stored.count} db, ${kb(d.stored.bytes)}. A heti keretet a „Limitek és csomagok" oldalon a „Receptkép" feladatnál állítod; a képkészítő prompt a „Feladatok" oldalon szerkeszthető ({title}, {ingredients}).</p>
+      <p class="muted" id="im-note"></p><p class="muted">Ma: ${d.today.count} kép, becsült költség ${d.today.cost_usd.toFixed(4)} USD (a napi korlát UTC-éjfélkor nullázódik, mint a Cloudflare napi ingyenes kerete). Becsült ár / kép (a kiválasztott modellel): ${d.est_cost_usd == null ? 'ismeretlen' : d.est_cost_usd.toFixed(5) + ' USD'} (listaár). Tárolt képek: ${d.stored.count} db, ${kb(d.stored.bytes)}. A heti keretet a „Limitek és csomagok" oldalon a „Receptkép" feladatnál állítod; a képkészítő prompt a „Feladatok" oldalon szerkeszthető ({title}, {ingredients}).</p>
       <button class="primary" id="im-save">Mentés</button></div>
     <h2>Próbakép készítése</h2>
     <div class="panel"><div class="row"><label>Recept címe <input id="sm-t" size="30" placeholder="Csirkepaprikás nokedlivel"></label>
       <label>Hozzávalók (vesszővel) <input id="sm-i" size="46" placeholder="csirkecomb, hagyma, paprikapor, tejföl, liszt, tojás"></label>
       <button class="primary" id="sm-go">Kép készítése</button><button id="sm-3">3 magyar étel mintája</button></div><p class="muted">A próbakép a funkció-kapcsolótól függetlenül elkészül, a napi korlátba beleszámít. A szöveg nem kerül felhasználóhoz.</p></div>
+    <h2>Modell-összehasonlítás</h2>
+    <div class="panel"><p class="muted">Ugyanaz a három magyar étel a kiválasztott modellekkel, egymás mellett. Indítás előtt kiírjuk a becsült költséget; a futás megáll, ha a tényleges költség eléri a plafont. A „FIZETŐS tartomány" jelölésű és az OpenRouter-modellek valódi pénzbe kerülnek (a Workers AI napi 10 000 ingyenes neuronját a drágábbak gyorsan elviszik).</p>
+      <div class="cmp-models">${d.models.map((m) => `<label class="chk"><input type="checkbox" data-cm="${esc(m.id)}" data-est="${m.est_usd ?? ''}"> ${esc(m.label)} <span class="muted">(${esc(m.provider)} · ${m.est_usd == null ? 'ár ismeretlen' : '~' + m.est_usd.toFixed(4) + ' USD'})</span></label>`).join('')}</div>
+      <div class="row"><label>Költségplafon (USD) <input id="cm-cap" type="number" step="any" value="0.25" style="width:7em"></label><button class="primary" id="cm-go">Összehasonlítás indítása</button><button id="cm-clear">Eredmények törlése</button><span id="cm-est" class="muted"></span></div>
+      <div id="cm-prog" class="muted"></div></div>
+    <div class="panel scroll" id="cm-res"></div>
     <h2>Képek</h2>
     <div class="gallery">${d.images.map((x) => `<figure data-fp="${esc(x.fingerprint)}"><img class="zoom" loading="lazy" src="/admin/api/images/${encodeURIComponent(x.fingerprint)}/data" alt="${esc(x.title)}"><figcaption><strong>${esc(x.title)}</strong><span class="muted">${x.kind === 'sample' ? 'próbakép' : 'közös'} · ${x.width}×${x.height} · ${kb(x.bytes)}</span>${ib('del', 'data-del="1"', 'Kép törlése')}</figcaption></figure>`).join('') || '<p class="muted">Még nincs kép.</p>'}</div>`;
+  $('#im-or').onclick = () => act(async () => { const r = await api('/images/or-refresh', { method: 'POST' }); await pageImages(); toast(`OpenRouter: ${r.count} képmodell`); }, 'Lista frissítve');
+  const DISHES = [['Csirkepaprikás nokedlivel', 'csirkecomb, hagyma, paprikapor, tejföl, liszt, tojás'], ['Húsleves cérnametélttel', 'marhahús, répa, petrezselyemgyökér, zeller, cérnametélt, fehérrépa'], ['Túrós csusza', 'szélesmetélt, túró, tejföl, szalonna, vaj']];
+  const cmChecked = () => [...view.querySelectorAll('[data-cm]')].filter((x) => x.checked);
+  const cmEst = () => { const cs = cmChecked(); const known = cs.filter((x) => x.dataset.est !== ''); const sum = known.reduce((a, x) => a + parseFloat(x.dataset.est), 0) * DISHES.length; const unk = cs.length - known.length;
+    $('#cm-est').textContent = cs.length ? `Becsült költség: ~${sum.toFixed(4)} USD (${cs.length} modell × ${DISHES.length} étel)${unk ? `; ${unk} modell ára ismeretlen, ezeknél a plafon véd` : ''}` : ''; };
+  view.querySelectorAll('[data-cm]').forEach((x) => x.addEventListener('change', cmEst));
+  const renderCmp = (rows) => { const by = {}; rows.forEach((r) => { (by[r.model] = by[r.model] || []).push(r); });
+    const lab = (id) => d.models.find((m) => m.id === id)?.label || id;
+    $('#cm-res').innerHTML = rows.length ? `<table><tr><th>Modell</th>${DISHES.map((x) => `<th>${esc(x[0])}</th>`).join('')}<th class="n">Összesen</th></tr>${Object.entries(by).map(([m, rs]) => `<tr><td><strong>${esc(lab(m))}</strong></td>${DISHES.map((x) => { const r = rs.find((y) => y.title === x[0]); return r ? `<td><img class="zoom cmp-img" src="/admin/api/images/${encodeURIComponent(r.fingerprint)}/data" alt="${esc(lab(m) + ' – ' + r.title)}"><div class="muted">${(r.cost_usd_micro / 1e6).toFixed(4)} USD · ${(r.latency_ms / 1000).toFixed(1)} s · ${r.width}×${r.height}</div></td>` : '<td class="muted">–</td>'; }).join('')}<td class="n">${(rs.reduce((a, r) => a + r.cost_usd_micro, 0) / 1e6).toFixed(4)} USD<br><span class="muted">átl. ${(rs.reduce((a, r) => a + r.latency_ms, 0) / rs.length / 1000).toFixed(1)} s</span></td></tr>`).join('')}</table>` : '<p class="muted">Még nincs összehasonlítás.</p>';
+    view.querySelectorAll('#cm-res img.zoom').forEach((im) => im.addEventListener('click', () => openModal({ title: im.alt, wide: true, html: `<img src="${im.src}" alt="${esc(im.alt)}" style="width:100%;height:auto;border-radius:10px;display:block">` }))); };
+  renderCmp(d.compare);
+  $('#cm-clear').onclick = () => { if (confirm('Törlöd az összehasonlító képeket?')) act(async () => { await api('/images/compare', { method: 'DELETE' }); pageImages(); }); };
+  $('#cm-go').onclick = async () => {
+    const cs = cmChecked(); if (!cs.length) { toast('Válassz legalább egy modellt'); return; }
+    const cap = parseFloat($('#cm-cap').value) || 0.25; let spent = 0; const rows = [...d.compare]; const b = $('#cm-go'); b.disabled = true;
+    try {
+      outer: for (const x of cs) for (const [t, ing] of DISHES) {
+        if (spent >= cap) { toast(`A költségplafon (${cap} USD) elfogyott, a futás megállt`); break outer; }
+        $('#cm-prog').textContent = `Készül: ${x.parentElement.textContent.trim().split(' (')[0]} – ${t} (eddig ${spent.toFixed(4)} USD)`;
+        try { const r = await api('/images/compare', { method: 'POST', body: { model: x.dataset.cm, title: t, ingredients: ing } }); spent += r.cost_usd;
+          rows.unshift({ fingerprint: r.fingerprint, model: x.dataset.cm, title: t, width: r.width, height: r.height, cost_usd_micro: Math.round(r.cost_usd * 1e6), latency_ms: r.latency_ms }); renderCmp(rows); }
+        catch (e) { toast('Hiba: ' + e.message); break outer; }
+      }
+    } finally { $('#cm-prog').textContent = `Kész, tényleges költség: ${spent.toFixed(4)} USD`; b.disabled = false; }
+  };
   const cur = () => d.models.find((m) => m.id === $('#im-model').value);
   const syncSz = () => { const m = cur(); view.querySelectorAll('.imsz input').forEach((i) => { i.disabled = !m.sizable; }); $('#im-note').textContent = m.note + (m.sizable ? '' : ' A méret mezők ennél a modellnél nem érvényesek.'); };
   $('#im-model').onchange = syncSz; syncSz();

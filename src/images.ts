@@ -1,11 +1,12 @@
 import type { Env } from './types.ts';
 import { getSetting } from './settings.ts';
+import { decryptSecret } from './crypto.ts';
 import { sha256Hex } from './crypto.ts';
 import { fingerprint } from './recipes.ts';
 import { precheckInput } from './guard.ts';
 
 /** Workers AI listaár: 1000 neuron = 0,011 USD; a FLUX.2 klein 4B kimenete 26,05 neuron / 512×512 csempe. Mikro-USD / neuron = 11. */
-const NEURON_MICRO_USD = 11;
+export const NEURON_MICRO_USD = 11;
 const MAX_STORED_BYTES = 1_500_000;   // a D1 sor 2 MB-nál nem lehet nagyobb (base64-gyel együtt)
 
 export interface ImageSettings { enabled: boolean; model: string; width: number; height: number; dailyMax: number; dailyUsd: number; storeMax: number; }
@@ -24,18 +25,42 @@ export async function imageSettings(env: Env): Promise<ImageSettings> {
   };
 }
 
-/** A szerver által hívható képmodellek (Workers AI). Az ár listaár-alapú becslés a megadott méretre; `paid`: a napi ingyenes keret kevés lehet hozzá. */
-export const IMAGE_MODELS: { id: string; label: string; note: string; paid: boolean; sizable: boolean; micro: (w: number, h: number) => number }[] = [
-  { id: '@cf/black-forest-labs/flux-2-klein-4b', label: 'FLUX.2 klein 4B (ajánlott, legolcsóbb)', note: 'neuron-alapú, 4 lépés', paid: false, sizable: true,
-    micro: (w, h) => Math.round(Math.ceil(w / 512) * Math.ceil(h / 512) * 26.05 * NEURON_MICRO_USD) },
-  { id: '@cf/black-forest-labs/flux-1-schnell', label: 'FLUX.1 schnell', note: 'a méret nem állítható (a modell fix, kb. 1024×1024 képet ad); neuron-alapú: 4,8 / csempe + 9,6 / lépés', paid: false, sizable: false,
-    micro: () => Math.round(4 * (4.8 + 4 * 9.6) * NEURON_MICRO_USD) },
-  { id: '@cf/black-forest-labs/flux-2-klein-9b', label: 'FLUX.2 klein 9B (jobb minőség, drágább)', note: 'megapixel-alapú: ~0,015 USD az első megapixelre', paid: true, sizable: true,
-    micro: (w, h) => Math.round(15000 * Math.max(1, (w * h) / 1e6)) },
-];
+const tiles = (w: number, h: number) => Math.ceil(w / 512) * Math.ceil(h / 512);
+const nu = (n: number) => Math.round(n * NEURON_MICRO_USD);   // neuron -> mikro-USD
 
-/** Becsült költség mikro-USD-ban. Ismeretlen (kézzel beírt régi) modellnél a klein 4B árát használjuk. */
-export function estimateCostMicro(width: number, height: number, model = IMAGE_MODELS[0]!.id): number {
+/**
+ * A szerver által hívható Workers AI képmodellek. Az ár a Cloudflare listaára alapján becsült, a megadott méretre.
+ * `paid`: a napi 10 000 ingyenes neuronból csak néhány kép jön ki, vagyis valójában fizetős Workers-csomag kell hozzá.
+ * `sizable`: állítható-e a kép mérete; `fixed`: ha nem, ekkora képet ad a modell.
+ */
+export interface ImageModel { id: string; label: string; note: string; paid: boolean; sizable: boolean; fixed?: [number, number]; micro: (w: number, h: number) => number | null; }
+export const IMAGE_MODELS: ImageModel[] = [
+  { id: '@cf/black-forest-labs/flux-2-klein-4b', label: 'FLUX.2 klein 4B (legolcsóbb)', note: 'Workers AI · multipart · 4 lépés', paid: false, sizable: true,
+    micro: (w, h) => nu(tiles(w, h) * 26.05) },
+  { id: '@cf/black-forest-labs/flux-1-schnell', label: 'FLUX.1 schnell', note: 'Workers AI · a méret nem állítható (kb. 1024×1024) · 4 lépés', paid: false, sizable: false, fixed: [1024, 1024],
+    micro: () => nu(4 * 4.8 + 4 * 9.6) },
+  { id: '@cf/black-forest-labs/flux-2-klein-9b', label: 'FLUX.2 klein 9B (jó minőség)', note: 'Workers AI · multipart · ~0,015 USD az első megapixelre', paid: true, sizable: true,
+    micro: (w, h) => Math.round(15000 + Math.max(0, (w * h) / 1e6 - 1) * 2000) },
+  { id: '@cf/leonardo/lucid-origin', label: 'Leonardo Lucid Origin', note: 'Workers AI · 636 neuron / 512² csempe + 12 / lépés (20 lépés)', paid: true, sizable: true,
+    micro: (w, h) => nu(tiles(w, h) * 636 + 20 * 12) },
+  { id: '@cf/leonardo/phoenix-1.0', label: 'Leonardo Phoenix 1.0', note: 'Workers AI · 530 neuron / 512² csempe + 10 / lépés (25 lépés)', paid: true, sizable: true,
+    micro: (w, h) => nu(tiles(w, h) * 530 + 25 * 10) },
+];
+export const OR_PREFIX = 'openrouter:';
+
+/** OpenRouter képmodell-lista (az adminból frissítve, a beállításokban tárolva). price_usd: képenkénti ár, ha kiolvasható. */
+export interface OrModel { id: string; name: string; price_usd: number | null; price_note: string; }
+export async function orModels(env: Env): Promise<OrModel[]> {
+  try { const l = JSON.parse(await getSetting(env, 'image_or_models', '[]')); return Array.isArray(l) ? l : []; } catch { return []; }
+}
+
+export function isKnownImageModel(id: string, or: OrModel[]): boolean {
+  return IMAGE_MODELS.some((m) => m.id === id) || (id.startsWith(OR_PREFIX) && or.some((m) => OR_PREFIX + m.id === id));
+}
+
+/** Becsült költség mikro-USD-ban; null: nem becsülhető (OpenRouter modell ismeretlen árral). */
+export function estimateCostMicro(width: number, height: number, model = IMAGE_MODELS[0]!.id, or: OrModel[] = []): number | null {
+  if (model.startsWith(OR_PREFIX)) { const m = or.find((x) => OR_PREFIX + x.id === model); return m?.price_usd != null ? Math.round(m.price_usd * 1e6) : null; }
   return (IMAGE_MODELS.find((m) => m.id === model) ?? IMAGE_MODELS[0]!).micro(width, height);
 }
 
@@ -68,7 +93,7 @@ export async function buildPrompt(env: Env, title: string, ingredients: string[]
   return tpl.replaceAll('{title}', title).replaceAll('{ingredients}', ingredients.join(', '));
 }
 
-export interface Generated { bytes: Uint8Array; mime: string; }
+export interface Generated { bytes: Uint8Array; mime: string; costMicro?: number; }
 
 function sniffMime(b: Uint8Array): string {
   if (b[0] === 0x89 && b[1] === 0x50) return 'image/png';
@@ -91,12 +116,14 @@ export function b64encode(b: Uint8Array): string {
 // 1×1 képpont, csak a helyi teszthez (IMAGE_MOCK=1)
 const MOCK_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
-/** Egy kép elkészítése a beállított Workers AI modellel. A FLUX.2 modellek multipart űrlapot várnak, a régebbiek JSON-t. */
+/** Egy kép elkészítése. Modellenként csak azt a bemenetet küldjük, amit a modell sémája elfogad (különben a Workers AI 5006 hibát ad). */
 export async function generateImage(env: Env, model: string, prompt: string, width: number, height: number): Promise<Generated> {
   if (env.IMAGE_MOCK === '1') return { bytes: b64decode(MOCK_PNG), mime: 'image/png' };
+  if (model.startsWith(OR_PREFIX)) return generateOpenRouter(env, model.slice(OR_PREFIX.length), prompt, width, height);
   if (!env.AI) throw new Error('nincs Workers AI kötés');
   let out: any;
   if (/flux-2/.test(model)) {
+    // multipart: prompt (+ width/height). A dokumentáció a mezőket nem sorolja fel: ha a méretet elutasítja, méret nélkül újrapróbáljuk.
     const run = (withSize: boolean) => {
       const form = new FormData();
       form.append('prompt', prompt);
@@ -104,12 +131,69 @@ export async function generateImage(env: Env, model: string, prompt: string, wid
       const resp = new Response(form);
       return env.AI!.run(model, { multipart: { body: resp.body, contentType: resp.headers.get('content-type') } });
     };
-    // A dokumentáció a méret mezőit nem sorolja fel: ha a modell elutasítja, méret nélkül (a modell alapértelmezésével) újrapróbáljuk.
     try { out = await run(true); } catch (e: any) { if (/width|height|propert/i.test(String(e?.message))) out = await run(false); else throw e; }
+  } else if (/flux-1-schnell/.test(model)) {
+    out = await env.AI.run(model, { prompt, steps: 4 });                       // csak prompt és steps; width/height nem engedélyezett
+  } else if (/lucid-origin/.test(model)) {
+    out = await env.AI.run(model, { prompt, width, height, steps: 20 });
+  } else if (/phoenix/.test(model)) {
+    out = await env.AI.run(model, { prompt, width, height, num_steps: 25 });
   } else {
-    out = await env.AI.run(model, { prompt, steps: 4 });   // FLUX.1 schnell: csak prompt és steps (a width/height nem engedélyezett)
+    out = await env.AI.run(model, { prompt, width, height });
   }
   return toImage(out);
+}
+
+/** OpenRouter képgenerálás (POST /images): a kulcs a szolgáltatók között tárolt „openrouter" kulcs. A tényleges költség a válasz usage.cost mezőjéből jön. */
+async function generateOpenRouter(env: Env, model: string, prompt: string, width: number, height: number): Promise<Generated> {
+  const p = await env.DB.prepare("SELECT base_url, key_enc FROM providers WHERE id = 'openrouter'").first<{ base_url: string; key_enc: string | null }>();
+  if (!p?.key_enc) throw new Error('nincs OpenRouter kulcs');
+  const key = await decryptSecret(p.key_enc, env.MASTER_KEY);
+  const ratio = Math.abs(width / height - 1.5) < 0.05 ? '3:2' : width === height ? '1:1' : width > height ? '16:9' : '9:16';
+  const r = await fetch(p.base_url.replace(/\/+$/, '') + '/images', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key, 'x-title': 'Longivio' },
+    body: JSON.stringify({ model, prompt, aspect_ratio: ratio }),
+  });
+  const j: any = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`OpenRouter ${r.status}: ${String(j?.error?.message ?? j?.message ?? '').slice(0, 200)}`);
+  const d = j?.data?.[0];
+  let bytes: Uint8Array;
+  if (typeof d?.b64_json === 'string') bytes = b64decode(d.b64_json);
+  else if (typeof d?.url === 'string') bytes = new Uint8Array(await (await fetch(d.url)).arrayBuffer());
+  else throw new Error('az OpenRouter válasza nem tartalmaz képet');
+  const mime = sniffMime(bytes);
+  if (mime === 'application/octet-stream') throw new Error('ismeretlen képformátum');
+  const c = Number(j?.usage?.cost);
+  return { bytes, mime, costMicro: Number.isFinite(c) ? Math.round(c * 1e6) : undefined };
+}
+
+/** Az OpenRouter képmodell-lista lekérése és a képenkénti ár kiolvasása (több válaszformát is elfogadunk). */
+export async function fetchOrImageModels(env: Env): Promise<OrModel[]> {
+  const p = await env.DB.prepare("SELECT base_url, key_enc FROM providers WHERE id = 'openrouter'").first<{ base_url: string; key_enc: string | null }>();
+  if (!p?.key_enc) throw new Error('nincs OpenRouter kulcs');
+  const key = await decryptSecret(p.key_enc, env.MASTER_KEY); const base = p.base_url.replace(/\/+$/, '');
+  let list: any[] | null = null; let last = '';
+  for (const path of ['/images/models', '/models?output_modalities=image']) {
+    const r = await fetch(base + path, { headers: { authorization: 'Bearer ' + key } });
+    if (!r.ok) { last = `${path}: ${r.status}`; continue; }
+    const j: any = await r.json().catch(() => ({}));
+    const arr = Array.isArray(j) ? j : Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : null;
+    if (arr?.length) { list = arr; break; }
+  }
+  if (!list) throw new Error('az OpenRouter képmodell-lista nem érhető el ' + last);
+  return list.map((m: any): OrModel | null => {
+    const id = String(m?.id ?? m?.slug ?? ''); if (!id) return null;
+    const pr = m?.pricing; let price: number | null = null; let note = '';
+    const num = (v: any) => { const n = typeof v === 'string' ? parseFloat(v) : v; return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null; };
+    if (Array.isArray(pr)) {
+      const line = pr.find((x: any) => /image/i.test(String(x?.unit ?? '')) && !/input/i.test(String(x?.unit ?? ''))) ?? pr.find((x: any) => /image/i.test(String(x?.unit ?? '')));
+      price = num(line?.cost_usd); note = pr.slice(0, 4).map((x: any) => `${x?.unit ?? '?'}: ${x?.cost_usd ?? '?'}`).join('; ');
+    } else if (pr && typeof pr === 'object') {
+      price = num(pr.image_output) ?? num(pr.output_image) ?? num(pr.image); note = JSON.stringify(pr).slice(0, 160);
+    }
+    return { id, name: String(m?.name ?? id).slice(0, 80), price_usd: price, price_note: note };
+  }).filter((x): x is OrModel => !!x).slice(0, 80);
 }
 
 /** A kép tényleges mérete a fejlécből (PNG vagy JPEG); ha nem olvasható, 0. */
@@ -150,7 +234,7 @@ async function logImage(env: Env, o: { requestId: string; principalId: string | 
 }
 
 export type ImageResult =
-  | { ok: true; image: { mime: string; data_base64: string; width: number; height: number }; shared: boolean; charged: boolean; model: string }
+  | { ok: true; image: { mime: string; data_base64: string; width: number; height: number }; shared: boolean; charged: boolean; model: string; cost_micro: number; latency_ms: number; stored_fp: string | null }
   | { ok: false; code: 'image_disabled' | 'image_unavailable' | 'no_existing'; detail?: string };
 
 /**
@@ -159,7 +243,7 @@ export type ImageResult =
  * A hívó dönti el, hogy a keretet levonja-e (charged === true esetén a hívó a foglalást megtartja, különben visszaadja).
  * `sample`: admin próbakép (a kapcsolót nem nézi, a napi korlátot igen).
  */
-export async function recipeImage(env: Env, inp: { title: string; ingredients: string[] }, ctx: { principalId: string | null; planId: string | null; requestId: string; sample?: boolean; onlyExisting?: boolean }): Promise<ImageResult> {
+export async function recipeImage(env: Env, inp: { title: string; ingredients: string[] }, ctx: { principalId: string | null; planId: string | null; requestId: string; sample?: boolean; onlyExisting?: boolean; model?: string; kind?: 'sample' | 'compare' }): Promise<ImageResult> {
   const cfg = await imageSettings(env);
   if (!ctx.sample && !cfg.enabled) return { ok: false, code: 'image_disabled' };
   const fp = await fingerprint(inp.title, inp.ingredients);
@@ -167,30 +251,36 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
   if (shared) {
     const ex = await env.DB.prepare('SELECT mime, width, height, data_b64 FROM recipe_images WHERE fingerprint = ? AND kind = ?').bind(fp, 'shared')
       .first<{ mime: string; width: number; height: number; data_b64: string }>();
-    if (ex) return { ok: true, image: { mime: ex.mime, data_base64: ex.data_b64, width: ex.width, height: ex.height }, shared: true, charged: false, model: '' };
+    if (ex) return { ok: true, image: { mime: ex.mime, data_base64: ex.data_b64, width: ex.width, height: ex.height }, shared: true, charged: false, model: '', cost_micro: 0, latency_ms: 0, stored_fp: fp };
   }
   if (ctx.onlyExisting) return { ok: false, code: 'no_existing' };
-  const use = await imageUsageToday(env);
-  if (use.count >= cfg.dailyMax || use.costMicro >= cfg.dailyUsd * 1e6) return { ok: false, code: 'image_unavailable' };
+  const model = ctx.model ?? cfg.model; const or = model.startsWith(OR_PREFIX) ? await orModels(env) : [];
+  if (!ctx.model) {   // az admin összehasonlítás saját költségplafonnal fut, a napi korlát nem vonatkozik rá
+    const use = await imageUsageToday(env);
+    if (use.count >= cfg.dailyMax || use.costMicro >= cfg.dailyUsd * 1e6) return { ok: false, code: 'image_unavailable' };
+  }
   const prompt = await buildPrompt(env, inp.title, inp.ingredients);
-  const t0 = Date.now(); let cost = estimateCostMicro(cfg.width, cfg.height, cfg.model);
+  const t0 = Date.now(); let cost = estimateCostMicro(cfg.width, cfg.height, model, or) ?? 0;
   try {
-    const g = await generateImage(env, cfg.model, prompt, cfg.width, cfg.height);
+    const g = await generateImage(env, model, prompt, cfg.width, cfg.height);
     const b64 = b64encode(g.bytes);
     const sz = imageSize(g.bytes); const W = sz.w || cfg.width, H = sz.h || cfg.height;
-    cost = estimateCostMicro(W, H, cfg.model);
-    await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model: cfg.model, ok: true, cost, latency: Date.now() - t0 });
+    cost = g.costMicro ?? estimateCostMicro(W, H, model, or) ?? 0; const latency = Date.now() - t0;
+    await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model, ok: true, cost, latency });
+    const kind = shared ? 'shared' : (ctx.kind ?? 'sample');
     const store = (shared || ctx.sample) && g.bytes.length <= MAX_STORED_BYTES;
+    let storedFp: string | null = null;
     if (store) {
       const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM recipe_images WHERE kind = ?').bind(shared ? 'shared' : 'sample').first<{ n: number }>())?.n ?? 0;
       if (ctx.sample || n < cfg.storeMax) {
-        await env.DB.prepare('INSERT OR REPLACE INTO recipe_images (fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro, data_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .bind(shared ? fp : 'sample-' + (await sha256Hex(ctx.requestId)).slice(0, 16), Date.now(), shared ? 'shared' : 'sample', inp.title, cfg.model, g.mime, W, H, g.bytes.length, cost, b64).run();
+        storedFp = shared ? fp : 'sample-' + (await sha256Hex(ctx.requestId)).slice(0, 16);
+        await env.DB.prepare('INSERT OR REPLACE INTO recipe_images (fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro, latency_ms, data_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(storedFp, Date.now(), kind, inp.title, model, g.mime, W, H, g.bytes.length, cost, latency, b64).run();
       }
     }
-    return { ok: true, image: { mime: g.mime, data_base64: b64, width: W, height: H }, shared, charged: true, model: cfg.model };
+    return { ok: true, image: { mime: g.mime, data_base64: b64, width: W, height: H }, shared, charged: true, model, cost_micro: cost, latency_ms: latency, stored_fp: storedFp };
   } catch (e: any) {
-    await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model: cfg.model, ok: false, err: String(e?.message ?? e).slice(0, 200), cost: 0, latency: Date.now() - t0 });
+    await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model, ok: false, err: String(e?.message ?? e).slice(0, 200), cost: 0, latency: Date.now() - t0 });
     return { ok: false, code: 'image_unavailable', detail: String(e?.message ?? e).slice(0, 300) };
   }
 }

@@ -1,0 +1,1 @@
+ALTER TABLE recipe_images ADD COLUMN latency_ms INTEGER NOT NULL DEFAULT 0;

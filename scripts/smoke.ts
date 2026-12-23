@@ -275,6 +275,13 @@ try {
   const smp = await A('/images', 'POST', { title: 'Próba étel', ingredients: 'rizs, csirke' }); assert.equal(smp.status, 200, JSON.stringify(smp.j));
   const gal = (await A('/images')).j; assert.ok(gal.images.some((x: any) => x.kind === 'sample') && gal.today.count >= 3);
   const imgRes = await fetch(`http://127.0.0.1:${PORT}/admin/api/images/${encodeURIComponent(gal.images[0].fingerprint)}/data`); assert.equal(imgRes.headers.get('content-type'), 'image/png');
+  assert.equal((await A('/images/compare', 'POST', { model: 'nincs/ilyen', title: 'X', ingredients: 'rizs' })).status, 400);
+  const cmpR = await A('/images/compare', 'POST', { model: '@cf/leonardo/lucid-origin', title: 'Túrós csusza', ingredients: 'túró, tejföl' }); assert.equal(cmpR.status, 200, JSON.stringify(cmpR.j));
+  const g2 = (await A('/images')).j; assert.equal(g2.compare.length, 1); assert.ok(g2.models.length >= 5); assert.ok(!g2.images.some((x: any) => x.kind === 'compare'));
+  assert.equal((await A('/settings', 'PUT', { image_model: 'bogus' })).status, 400, 'ismeretlen képmodell elutasítva');
+  assert.equal((await A('/settings', 'PUT', { image_model: '@cf/black-forest-labs/flux-1-schnell' })).status, 200);
+  assert.equal((await A('/images/compare', 'DELETE')).status, 200); assert.equal((await A('/images')).j.compare.length, 0);
+  await A('/settings', 'PUT', { image_model: '@cf/black-forest-labs/flux-2-klein-4b' });
   await A('/settings', 'PUT', { recipe_image_enabled: '0' });
   assert.equal((await IM('u30', 'pro_monthly', 'Teszt étel', ['liszt'])).status, 503, 'újra kikapcsolva');
 
