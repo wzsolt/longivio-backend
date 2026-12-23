@@ -201,6 +201,9 @@ async function runRefine(req: Request, env: Env, bodyBytes: Uint8Array, fetchFn?
     reservation = await reserve(env, id.principalId, id.planId, 'recipe_generate', ms);
     if (!reservation) {
       const a = await getAllowance(env, id.principalId, id.planId, 'recipe_generate', ms);
+      // Naplózzuk az elutasítást (tartalom nélkül), hogy látszódjon: ismert lánc volt-e, és mennyi ingyenes finomítás maradt.
+      await env.DB.prepare("INSERT INTO usage_log (ts, request_id, attempt, final, principal_id, plan_id, task_id, ok, http_status, error_class, latency_ms) VALUES (?, ?, 1, 1, ?, ?, 'recipe_refine', 0, 402, ?, 0)")
+        .bind(ms, crypto.randomUUID(), id.principalId, id.planId, known ? 'quota_free_used_up' : 'quota_unknown_ref').run().catch(() => 0);
       return json({ error: { code: 'quota_exceeded', message: 'elfogyott a heti keret' }, weekly_limit: a.limit, weekly_used: a.used, credits: a.credits, resets_at: nextWeekStart(ms) }, 402);
     }
   }
