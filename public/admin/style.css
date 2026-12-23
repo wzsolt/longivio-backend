@@ -183,3 +183,6 @@ td.act button{margin-left:4px}
 tr.prov td:nth-child(2),tr.prov td:nth-child(3){white-space:nowrap}
 tr.prov td:nth-child(4){word-break:break-word;max-width:240px;font-size:.85rem}
 tr.prov td:first-child{min-width:130px}
+
+.chip.active{background:var(--accent);color:#08140a;border-color:var(--accent)}
+.chip.active .muted{color:#1d3a22}

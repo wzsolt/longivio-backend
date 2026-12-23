@@ -126,11 +126,13 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       const pid = url.searchParams.get('provider_id');
       const q = '%' + (url.searchParams.get('q') ?? '') + '%';
       const offset = Math.max(parseInt(url.searchParams.get('offset') ?? '0', 10) || 0, 0);
+      const vendors = (url.searchParams.get('vendors') ?? '').split(',').map((v) => v.trim()).filter((v) => /^[~\w.-]{1,40}$/.test(v)).slice(0, 20);   // több gyártó is választható (VAGY kapcsolat)
+      const vend = vendors.length ? ` AND (${vendors.map(() => "c.model LIKE ? ESCAPE '\\'").join(' OR ')})` : '';
       const rows = await db.prepare(`SELECT c.*, p.name AS provider_name,
           EXISTS(SELECT 1 FROM models m WHERE m.provider_id = c.provider_id AND m.model = c.model) AS added
         FROM catalog c JOIN providers p ON p.id = c.provider_id
-        WHERE p.key_enc IS NOT NULL AND c.model NOT LIKE '%:batch' AND (? IS NULL OR c.provider_id = ?) AND (c.model LIKE ? OR c.display_name LIKE ?)
-        ORDER BY c.provider_id, c.model LIMIT 50 OFFSET ?`).bind(pid, pid, q, q, offset).all();
+        WHERE p.key_enc IS NOT NULL AND c.model NOT LIKE '%:batch' AND (? IS NULL OR c.provider_id = ?) AND (c.model LIKE ? OR c.display_name LIKE ?)${vend}
+        ORDER BY c.provider_id, c.model LIMIT 50 OFFSET ?`).bind(pid, pid, q, q, ...vendors.map((v) => v.replace(/[\\%_]/g, (ch) => '\\' + ch) + '/%'), offset).all();
       return json(rows.results);
     }
 

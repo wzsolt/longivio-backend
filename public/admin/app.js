@@ -244,6 +244,7 @@ async function pageProviders() {
     onMount: (box, { close, clean }) => $('#np-add', box).addEventListener('click', () => act(async () => { await api('/providers', { method: 'POST', body: { id: $('#np-id', box).value, name: $('#np-name', box).value, base_url: $('#np-url', box).value } }); clean(); close(); pageProviders(); })) });
 }
 
+const mdlState = { q: '', vendors: new Set(), count: 0 };
 async function pageModels() {
   const [models, provs, stats, vendors] = await Promise.all([api('/models'), api('/providers'), api('/catalog/stats'), api('/catalog/vendors')]);
   const keyed = provs.filter((p) => p.has_key);
@@ -278,27 +279,35 @@ async function pageModels() {
       }) });
   }));
   let t, off = 0;
-  const rowHtml = (c) => `<tr><td><strong>${esc(c.model)}</strong>${c.display_name ? `<div class="muted">${esc(c.display_name)}</div>` : ''}</td><td><span class="badge">${esc(c.provider_name)}</span></td>
-        <td class="n">${c.price_in != null ? '$' + (+c.price_in.toFixed(3)) + ' be<br>$' + (+c.price_out.toFixed(3)) + ' ki' : '<span class="muted">ár: később</span>'}</td>
-        <td class="n">${c.added ? '<span class="badge ok">felvéve</span>' : `<button class="primary" data-add="${esc(c.provider_id)}|${esc(c.model)}">Hozzáadás</button>`}</td></tr>`;
+  const S = mdlState;   // a keresés és a gyártó-szűrők állapota oldal-újratöltés (modell felvétele) után is megmarad
+  const rowHtml = (c) => `<tr><td>${c.added ? '<span class="badge ok">felvéve</span>' : '<span class="badge">elérhető</span>'}</td><td><strong>${esc(c.model)}</strong>${c.display_name ? `<div class="muted">${esc(c.display_name)}</div>` : ''}</td><td><span class="badge">${esc(c.provider_name)}</span></td>
+        <td class="n">${c.price_in != null ? '$' + (+c.price_in.toFixed(3)) + ' be / $' + (+c.price_out.toFixed(3)) + ' ki' : '<span class="muted">ár: később</span>'}</td>
+        <td class="act">${c.added ? '' : `<button class="primary" data-add="${esc(c.provider_id)}|${esc(c.model)}" data-price="${c.price_in != null ? '$' + (+c.price_in.toFixed(3)) + ' be / $' + (+c.price_out.toFixed(3)) + ' ki' : ''}">Hozzáadás</button>`}</td></tr>`;
   const search = async (more = false) => {
-    const q = $('#ms-q').value.trim();
-    if (!more) { off = 0; if (q.length < 2) { $('#ms-res').innerHTML = ''; return; } }
-    const l = await api('/catalog?q=' + encodeURIComponent(q) + '&offset=' + off);
-    if (!more) $('#ms-res').innerHTML = l.length ? '<table id="ms-tab"></table><div id="ms-more"></div>' : '<p class="muted">Nincs találat. Ha új modellt keresel, nyomd meg a „Lista frissítése" gombot.</p>';
+    const q = $('#ms-q').value.trim(); S.q = q;
+    if (!more) { off = 0; if (q.length < 2 && !S.vendors.size) { $('#ms-res').innerHTML = ''; return; } }
+    const l = await api('/catalog?q=' + encodeURIComponent(q) + '&vendors=' + encodeURIComponent([...S.vendors].join(',')) + '&offset=' + off);
+    if (!more) $('#ms-res').innerHTML = l.length ? '<div class="panel scroll"><table><tr><th>Állapot</th><th>Modell</th><th>Szolgáltató</th><th class="n">Ár (USD/1M token)</th><th class="act">Műveletek</th></tr><tbody id="ms-tab"></tbody></table></div><div id="ms-more"></div>' : '<p class="muted">Nincs találat. Ha új modellt keresel, nyomd meg a „Lista frissítése" gombot.</p>';
     if (!l.length) return;
     $('#ms-tab').insertAdjacentHTML('beforeend', l.map(rowHtml).join(''));
-    off += l.length;
+    off += l.length; S.count = off;
     $('#ms-more').innerHTML = l.length >= 50 ? '<button id="ms-next">Továbbiak megjelenítése</button>' : '';
     const nx = $('#ms-next'); if (nx) nx.onclick = () => search(true).catch((er) => toast('Hiba: ' + er.message));
   };
+  $('#ms-q').value = S.q || '';
   $('#ms-q').oninput = () => { clearTimeout(t); t = setTimeout(() => search().catch((er) => toast('Hiba: ' + er.message)), 250); };
-  view.querySelectorAll('.chip').forEach((c) => c.addEventListener('click', () => { $('#ms-q').value = c.dataset.vendor; search().catch(() => {}); }));
+  view.querySelectorAll('.chip').forEach((c) => {
+    c.classList.toggle('active', S.vendors.has(c.dataset.vendor)); c.setAttribute('aria-pressed', S.vendors.has(c.dataset.vendor));
+    c.addEventListener('click', () => { const v = c.dataset.vendor; if (S.vendors.has(v)) S.vendors.delete(v); else S.vendors.add(v); c.classList.toggle('active', S.vendors.has(v)); c.setAttribute('aria-pressed', S.vendors.has(v)); search().catch(() => {}); });
+  });
   $('#ms-res').addEventListener('click', (e) => {
-    const v = e.target.dataset?.add; if (!v) return; const [provider_id, model] = v.split('|');
-    act(async () => { await api('/models', { method: 'POST', body: { provider_id, model } }); await pageModels(); }, 'Modell felvéve');
+    const v = e.target.dataset?.add; if (!v) return; const [provider_id, model] = v.split('|'); const price = e.target.dataset.price;
+    openModal({ title: 'Modell felvétele', html: `<p>Felveszed ezt a modellt?</p><p><strong>${esc(model)}</strong><br><span class="muted">${esc(provider_id)}${price ? ' · ' + esc(price) : ''}</span></p><p class="muted">A felvett modell kiválasztható a Feladatok oldalon; költség csak akkor keletkezik, ha egy feladat használja.</p><div class="row modal-f"><button class="primary" data-a="ok">Hozzáadás</button><button data-close>Mégse</button></div>`,
+      onMount: (box, { close }) => box.addEventListener('click', (ev) => { if (ev.target.dataset?.a !== 'ok') return;
+        act(async () => { await api('/models', { method: 'POST', body: { provider_id, model } }); close(); const y = window.scrollY; await pageModels(); window.scrollTo(0, y); }, 'Modell felvéve'); }) });
   });
   $('#ms-refresh').onclick = (e) => syncNow(e.target, () => { if (location.hash === '#/models') pageModels(); });
+  if (mdlState.q.length >= 2 || mdlState.vendors.size) { const want = mdlState.count; await search().catch(() => {}); while (off < want) { const before = off; await search(true).catch(() => {}); if (off === before) break; } }
   if (keyed.length && !total) { $('#ms-info').textContent = 'A modell-lista még üres, betöltöm…'; syncNow($('#ms-refresh'), () => { if (location.hash === '#/models') pageModels(); }); }
 }
 
