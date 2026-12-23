@@ -10,6 +10,8 @@ import { ADMIN_ASSETS } from './admin-assets.ts';
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
+    // A nyilvános app-cím csak az app API-t szolgálja ki; az admin és minden más útvonal itt nem létezik.
+    if (url.hostname === 'ai.longivio.app' && !url.pathname.startsWith('/v1/') && url.pathname !== '/healthz') return errorJson(404, 'not_found', 'ismeretlen útvonal');
     if (url.pathname.startsWith('/admin/api/')) return handleAdmin(req, env, url);
     if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
       if (!(await verifyAdmin(req, env))) return errorJson(401, 'unauthorized', 'nincs jogosultság');
