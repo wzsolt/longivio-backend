@@ -133,8 +133,16 @@ hr{border:0;border-top:1px solid var(--line)}
 }
 
 /* piros jelvény a menüben */
-nav a .count{float:right;min-width:20px;padding:1px 7px;border-radius:99px;background:#e5484d;color:#fff;font-size:12px;font-weight:650;line-height:18px;text-align:center}
+nav a{display:flex;align-items:center}
+nav a .count{margin-left:auto;min-width:20px;padding:1px 7px;border-radius:99px;background:#e5484d;color:#fff;font-size:12px;font-weight:650;line-height:18px;text-align:center}
 nav a .count[hidden]{display:none}
 
 .icon-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;background:transparent;border:1px solid transparent;color:var(--muted);border-radius:var(--r-sm);cursor:pointer}
 .icon-btn:hover{background:var(--bad-soft);color:var(--bad)}
+
+/* ikonok */
+.ic{width:1em;height:1em;margin-right:.5em;vertical-align:-.125em;flex:none;pointer-events:none}
+.icon-btn .ic{margin:0;width:16px;height:16px}
+nav a .ic{width:1.1em;margin-right:.65em;opacity:.85}
+nav a.active .ic{opacity:1;color:var(--accent-text)}
+.licenses{margin:24px 0 8px;color:var(--muted);font-size:12px}

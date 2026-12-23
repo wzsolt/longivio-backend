@@ -17,6 +17,25 @@ async function api(path, opts = {}) {
 }
 function toast(msg) {
   msg = String(msg).slice(0, 220); const t = $('#toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 4000); }
+// Ikonok (Font Awesome Free, CC BY 4.0; icons.js): ugyanaz a művelet mindenhol ugyanazt az ikont kapja a felirata alapján.
+const ic = (n) => { const i = window.IC?.[n]; return i ? `<svg class="ic" viewBox="0 0 ${i[0]} 512" aria-hidden="true" focusable="false"><path fill="currentColor" d="${i[1]}"/></svg>` : ''; };
+const BTN_ICONS = [[/Kulcs törlése|Töröl|Törlés/, 'trash-can'], [/Hiba törlése|Újra ?engedélyez|Újrafuttat/, 'rotate-left'], [/Kulcs mentése|Mentés/, 'floppy-disk'], [/Kulcs megadása/, 'key'],
+  [/frissít|Frissít|Betölt/, 'arrows-rotate'], [/Hozzáadás|Felvesz|Új /, 'plus'], [/Teszt|Kapcsolat/, 'plug'], [/Bekapcsol|Kikapcsol/, 'power-off'], [/Jóváhagy/, 'check'],
+  [/Elrejt/, 'eye-slash'], [/Folytatás|Indít|Futtat/, 'play'], [/Megnyitás/, 'folder-open'], [/Exportálás \(CSV/, 'file-csv'], [/Exportálás/, 'file-export'], [/Kijelentkezés/, 'right-from-bracket'],
+  [/Szűrés|Keres/, 'magnifying-glass'], [/Újabbak/, 'arrow-left'], [/Régebbiek|Továbbiak/, 'arrow-right']];
+const NAV_ICONS = { '#/': 'gauge-high', '#/providers': 'key', '#/models': 'microchip', '#/tasks': 'list-check', '#/compare': 'scale-balanced', '#/limits': 'sliders', '#/usage': 'list', '#/recipes': 'utensils', '#/settings': 'gear', '#/audit': 'bell' };
+function decorate() {
+  document.querySelectorAll('button:not([data-ic]):not(.chip):not(.icon-btn), nav a:not([data-ic]), .menu a:not([data-ic])').forEach((el) => {
+    el.dataset.ic = '1';
+    if (el.matches('nav a')) { const n = NAV_ICONS[el.getAttribute('href')]; if (n) el.insertAdjacentHTML('afterbegin', ic(n)); return; }
+    if (el.matches('.menu a')) { el.insertAdjacentHTML('afterbegin', ic('right-from-bracket')); return; }
+    const t = el.textContent.trim(); const rule = BTN_ICONS.find(([re]) => re.test(t));
+    if (rule && !el.querySelector('.ic')) el.insertAdjacentHTML('afterbegin', ic(rule[1]));
+  });
+}
+new MutationObserver(() => decorate()).observe(document.body, { childList: true, subtree: true });
+decorate();
+
 async function refreshBadges() {
   try {
     const b = await api('/badges');
@@ -367,7 +386,7 @@ async function pageAudit() {
   const [al, au] = await Promise.all([api('/alerts'), api('/audit')]);
   setTimeout(() => view.querySelectorAll('[data-del-alert]').forEach((b) => b.addEventListener('click', () => act(async () => { await api('/alerts/' + b.dataset.delAlert, { method: 'DELETE' }); pageAudit(); }, 'Eltüntetve'))), 0);
   view.innerHTML = `<h1>Riasztások és napló</h1><h2>Riasztások</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Típus</th><th>Részlet</th><th>Értesítve</th><th></th></tr>
-    ${al.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.kind)}</td><td>${esc(a.detail)}</td><td>${a.notified ? 'igen' : 'nem'}</td><td><button class="icon-btn" data-del-alert="${a.id}" title="Riasztás eltüntetése" aria-label="Riasztás eltüntetése"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/></svg></button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nincs riasztás.</td></tr>'}</table></div>
+    ${al.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.kind)}</td><td>${esc(a.detail)}</td><td>${a.notified ? 'igen' : 'nem'}</td><td><button class="icon-btn" data-del-alert="${a.id}" title="Riasztás eltüntetése" aria-label="Riasztás eltüntetése">${ic('trash-can')}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nincs riasztás.</td></tr>'}</table></div>
     <h2>Admin-műveletek</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Ki</th><th>Mit</th><th>Részlet</th></tr>
     ${au.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td class="muted">${esc(a.detail || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Még nincs művelet.</td></tr>'}</table></div>`;
 }
@@ -390,21 +409,21 @@ async function pageCompare() {
   const renderRuns = (list) => {
     $('#cp-runs').innerHTML = list.length ? `<div class="panel scroll"><table><tr><th>Mikor</th><th>Modell</th><th>Kész / összes</th><th>Költség</th><th></th></tr>${list.map((r) => `<tr><td>${when(r.ts)}</td><td>${r.models}</td>
       <td>${r.done + r.errors} / ${r.rows}${r.pending ? ` <span class="badge warn">${r.pending} hátra</span>` : ''}${r.errors ? ` <span class="badge bad">${r.errors} hiba</span>` : ''}</td><td>${usdTxt(r.cost_micro)}</td>
-      <td><button data-open="${esc(r.run_id)}">Megnyitás</button>${r.pending && active !== r.run_id ? ` <button class="primary" data-go="${esc(r.run_id)}">Folytatás</button>` : ''}</td></tr>`).join('')}</table></div>` : '<p class="muted">Még nem volt futás.</p>';
+      <td><button data-open="${esc(r.run_id)}" title="Futás megnyitása">Megnyitás</button>${r.pending && active !== r.run_id ? ` <button class="primary" data-go="${esc(r.run_id)}">Folytatás</button>` : ''} <button class="danger" data-delrun="${esc(r.run_id)}" title="A futás és minden eredménye végleg törlődik">Törlés</button></td></tr>`).join('')}</table></div>` : '<p class="muted">Még nem volt futás.</p>';
   };
   const refreshRuns = async () => renderRuns(await api('/compare/runs'));
   const detail = (r) => {
     const checks = r.checks_json ? JSON.parse(r.checks_json) : [];
     return `<tr><td>${esc(r.provider)}/${esc(r.model)}</td><td>${esc(r.case_id)}</td><td>${r.status === 'pending' ? '<span class="badge warn">vár</span>' : r.status === 'error' ? badge('hiba') + ' ' + esc(r.error || '') : (r.ok ? badge('ok') : badge('figyelem')) + ` ${r.recipes} recept`}</td>
       <td>${r.latency_ms != null ? (r.latency_ms / 1000).toFixed(1) + ' mp' : ''}</td><td>${r.in_tokens != null ? r.in_tokens + ' / ' + r.out_tokens : ''}</td><td>${r.status === 'pending' ? '' : usdTxt(r.cost_micro)}</td>
-      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<details><summary class="muted">válasz (teljes receptek)</summary>${(recipesFromText(r.text) ?? []).map(recipeHtml).join('') || `<pre style="white-space:pre-wrap;max-width:60ch">${esc(r.text)}</pre>`}${recipesFromText(r.text) === null ? '<div class="muted">A válasz csonka vagy nem érvényes JSON, nyers szöveg fent.</div>' : ''}</details>` : ''}</td></tr>`;
+      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<details><summary class="muted">válasz (teljes receptek)</summary>${(recipesFromText(r.text) ?? []).map(recipeHtml).join('') || `<pre style="white-space:pre-wrap;max-width:60ch">${esc(r.text)}</pre>`}${recipesFromText(r.text) === null ? '<div class="muted">A válasz csonka vagy nem érvényes JSON, nyers szöveg fent.</div>' : ''}</details>` : ''}</td><td><button class=\"icon-btn\" data-delrow=\"${r.id}\" title=\"Eredmény törlése\" aria-label=\"Eredmény törlése\">${ic('trash-can')}</button></td></tr>`;
   };
   const showRun = async (run_id) => {
     const rows = await api('/compare/runs/' + encodeURIComponent(run_id));
     const by = {};
     rows.filter((r) => r.status !== 'pending').forEach((r) => { const k = `${r.provider}/${r.model}`; const b = by[k] || (by[k] = { n: 0, ok: 0, ms: 0, cost: 0, err: 0 }); b.n++; b.ms += r.latency_ms || 0; b.cost += r.cost_micro; if (r.ok) b.ok++; if (r.status === 'error') b.err++; });
     $('#cp-view').innerHTML = `<h2>Eredmény</h2><div class="panel scroll"><table><tr><th>Modell</th><th>Hibátlan / futott</th><th>Átlagos idő</th><th>Költség / kérés</th></tr>${Object.entries(by).map(([k, b]) => `<tr><td>${esc(k)}</td><td>${b.ok} / ${b.n}${b.err ? ` <span class="badge bad">${b.err} hiba</span>` : ''}</td><td>${(b.ms / b.n / 1000).toFixed(1)} mp</td><td>${usdTxt(b.cost / b.n)} (${money(b.cost / b.n)})</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Még nincs kész kérés.</td></tr>'}</table></div>
-      <h2>Részletek</h2><div class="panel scroll"><table><tr><th>Modell</th><th>Kérés</th><th>Eredmény</th><th>Idő</th><th>Token be/ki</th><th>Költség</th><th>Ellenőrzések</th></tr>${rows.map(detail).join('')}</table></div>`;
+      <h2>Részletek</h2><div class="panel scroll"><table><tr><th>Modell</th><th>Kérés</th><th>Eredmény</th><th>Idő</th><th>Token be/ki</th><th>Költség</th><th>Ellenőrzések</th><th></th></tr>${rows.map(detail).join('')}</table></div>`;
     lastRows = rows; lastRun = run_id;
     $('#cp-view').insertAdjacentHTML('afterbegin', '<div class="row"><button id="cp-exp-json">Exportálás (JSON, teljes válaszokkal)</button><button id="cp-exp-csv">Exportálás (CSV, összegzés)</button></div>');
     return rows;
@@ -426,7 +445,15 @@ async function pageCompare() {
     } catch (e) { toast('Hiba: ' + e.message); }
     active = null; if (alive()) await refreshRuns();
   };
-  $('#cp-runs').addEventListener('click', (e) => {
+  const afterDelete = async (msg) => { toast(msg); await refreshRuns(); };
+  $('#cp-runs').addEventListener('click', async (e) => {
+    const dr = e.target.dataset?.delrun;
+    if (dr) {
+      if (active === dr) return toast('Fut: előbb várd meg, hogy befejeződjön');
+      if (!confirm('Végleg törlöd ezt a futást és minden eredményét? Ez nem vonható vissza.')) return;
+      try { await api('/compare/runs/' + encodeURIComponent(dr), { method: 'DELETE' }); if (lastRun === dr) { lastRows = []; lastRun = ''; $('#cp-view').innerHTML = ''; } await afterDelete('Futás törölve'); } catch (er) { toast('Hiba: ' + er.message); }
+      return;
+    }
     const o = e.target.dataset?.open, g = e.target.dataset?.go;
     if (o) showRun(o).catch((er) => toast('Hiba: ' + er.message));
     if (g) drive(g);
@@ -442,6 +469,12 @@ async function pageCompare() {
   if (pend) $('#cp-view').insertAdjacentHTML('afterbegin', `<div class="panel" style="border-color:var(--warn)"><strong>Megszakadt futás.</strong> ${pend.pending} kérés még hátra van. <button class="primary" data-go="${esc(pend.run_id)}" id="cp-resume">Folytatás</button></div>`);
   $('#cp-view').addEventListener('click', (e) => {
     if (e.target.id === 'cp-resume') drive(e.target.dataset.go);
+    const dr = e.target.dataset?.delrow;
+    if (dr) {
+      if (!confirm('Végleg törlöd ezt az eredményt? Ez nem vonható vissza.')) return;
+      api('/compare/rows/' + dr, { method: 'DELETE' }).then(async () => { await showRun(lastRun); await afterDelete('Eredmény törölve'); }).catch((er) => toast('Hiba: ' + er.message));
+      return;
+    }
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
     if (e.target.id === 'cp-exp-json') download(`osszehasonlitas-${stamp}.json`, 'application/json', JSON.stringify(lastRows.map((r) => ({ ...r, checks: r.checks_json ? JSON.parse(r.checks_json) : [], checks_json: undefined })), null, 2));
     if (e.target.id === 'cp-exp-csv') {

@@ -42,6 +42,16 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       if (!('run_id' in r)) return errorJson(400, 'compare_failed', r.error);
       return json(r);
     }
+    if (seg[0] === 'compare' && seg[1] === 'runs' && seg[2] && method === 'DELETE') {   // végleges törlés (az admin megerősítést kér)
+      const r = await db.prepare('DELETE FROM compare_runs WHERE run_id = ?').bind(seg[2]).run();
+      await audit(env, who, 'compare.delete_run', { run_id: seg[2], rows: r.meta.changes });
+      return json({ ok: true, deleted: r.meta.changes });
+    }
+    if (seg[0] === 'compare' && seg[1] === 'rows' && seg[2] && method === 'DELETE') {
+      await db.prepare('DELETE FROM compare_runs WHERE id = ?').bind(parseInt(seg[2], 10)).run();
+      await audit(env, who, 'compare.delete_row', { id: parseInt(seg[2], 10) });
+      return json({ ok: true });
+    }
     if (path === '/compare/runs' && method === 'GET') {
       return json((await db.prepare(`SELECT run_id, MIN(ts) AS ts, MAX(cap_usd) AS cap_usd, COUNT(*) AS rows, SUM(status = 'pending') AS pending, SUM(status = 'done') AS done,
           SUM(status = 'error') AS errors, SUM(cost_micro) AS cost_micro, COUNT(DISTINCT model_id) AS models FROM compare_runs GROUP BY run_id ORDER BY ts DESC LIMIT 30`).all()).results);
