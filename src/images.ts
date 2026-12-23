@@ -9,7 +9,8 @@ import type { TaskRow } from './types.ts';
 
 /** Workers AI listaár: 1000 neuron = 0,011 USD; a FLUX.2 klein 4B kimenete 26,05 neuron / 512×512 csempe. Mikro-USD / neuron = 11. */
 export const NEURON_MICRO_USD = 11;
-const MAX_STORED_BYTES = 1_500_000;   // a D1 sor 2 MB-nál nem lehet nagyobb (base64-gyel együtt)
+const MAX_STORED_BYTES = 6_000_000;
+const CHUNK = 600_000;   // a D1 sor 2 MB-nál nem lehet nagyobb: a nagy képek base64-szövege ekkora darabokban tárolódik
 
 export interface ImageSettings { enabled: boolean; model: string; width: number; height: number; dailyMax: number; dailyUsd: number; storeMax: number; }
 
@@ -51,6 +52,8 @@ export const IMAGE_MODELS: ImageModel[] = [
 export const OR_PREFIX = 'openrouter:';
 
 /** OpenRouter képmodell-lista (az adminból frissítve, a beállításokban tárolva). price_usd: képenkénti ár, ha kiolvasható. */
+/** Az OpenRouter nyers ára képenkénti (>= 0,001) vagy tokenenkénti (< 0,001, a GPT Image modelleknél): utóbbinál ~200 kimeneti tokent (alap minőségű 1024² kép) feltételezünk. */
+export const orPerImageUsd = (raw: number | null) => (raw == null ? null : raw < 0.001 ? raw * 200 : raw);
 export interface OrModel { id: string; name: string; price_usd: number | null; price_note: string; }
 export async function hiddenModels(env: Env): Promise<string[]> {
   try { const l = JSON.parse(await getSetting(env, 'image_models_hidden', '[]')); return Array.isArray(l) ? l.map(String) : []; } catch { return []; }
@@ -117,7 +120,7 @@ export async function buildPrompt(env: Env, title: string, ingredients: string[]
   return tpl.replaceAll('{description}', desc).replaceAll('{title}', title).replaceAll('{ingredients}', ingredients.join(', '));
 }
 
-export interface Generated { bytes: Uint8Array; mime: string; costMicro?: number; }
+export interface Generated { bytes: Uint8Array; mime: string; costMicro?: number; b64?: string; }
 
 function sniffMime(b: Uint8Array): string {
   if (b[0] === 0x89 && b[1] === 0x50) return 'image/png';
@@ -182,14 +185,14 @@ async function generateOpenRouter(env: Env, model: string, prompt: string, width
   const j: any = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(`OpenRouter ${r.status}: ${String(j?.error?.message ?? j?.message ?? '').slice(0, 200)}`);
   const d = j?.data?.[0];
-  let bytes: Uint8Array;
-  if (typeof d?.b64_json === 'string') bytes = b64decode(d.b64_json);
+  let bytes: Uint8Array; let b64: string | undefined;
+  if (typeof d?.b64_json === 'string') { bytes = b64decode(d.b64_json); b64 = d.b64_json.replace(/^data:[^,]+,/, ''); }
   else if (typeof d?.url === 'string') bytes = new Uint8Array(await (await fetch(d.url)).arrayBuffer());
   else throw new Error('az OpenRouter válasza nem tartalmaz képet');
   const mime = sniffMime(bytes);
   if (mime === 'application/octet-stream') throw new Error('ismeretlen képformátum');
   const c = Number(j?.usage?.cost);
-  return { bytes, mime, costMicro: Number.isFinite(c) ? Math.round(c * 1e6) : undefined };
+  return { bytes, mime, b64, costMicro: Number.isFinite(c) ? Math.round(c * 1e6) : undefined };
 }
 
 /** Az OpenRouter képmodell-lista lekérése (ár nélkül; az árakat az endpoints-lekérés tölti ki külön hívásokban, a subrequest-korlát miatt). */
@@ -232,7 +235,8 @@ export async function fillOrPrices(env: Env, offset: number, n: number): Promise
       const eps: any[] = Array.isArray(j?.data?.endpoints) ? j.data.endpoints : Array.isArray(j?.endpoints) ? j.endpoints : Array.isArray(j?.data) ? j.data : [];
       const lines: any[] = [];
       for (const e of eps.length ? eps : [j?.data ?? j]) { const pr = e?.pricing; if (Array.isArray(pr)) lines.push(...pr); else if (pr && typeof pr === 'object') lines.push(...Object.entries(pr).map(([unit, cost_usd]) => ({ unit, cost_usd }))); }
-      const img = lines.filter((x) => /image/i.test(String(x?.unit ?? x?.billable ?? '')) && !/input|edit/i.test(String(x?.unit ?? x?.billable ?? '')));
+      const lab = (x: any) => `${x?.billable ?? ''} ${x?.unit ?? ''}`;
+      const img = lines.filter((x) => /output.?image/i.test(lab(x))).concat(lines.filter((x) => /image/i.test(lab(x)) && !/input|edit|output.?image/i.test(lab(x))));
       const costs = img.map((x) => numOf(x?.cost_usd)).filter((x): x is number => x != null && x > 0);
       m.price_usd = costs.length ? Math.min(...costs) : null;
       m.price_note = lines.slice(0, 5).map((x) => `${x?.billable ?? x?.unit ?? '?'}: ${x?.cost_usd ?? '?'}`).join('; ').slice(0, 160);
@@ -282,6 +286,29 @@ async function logImage(env: Env, o: { requestId: string; principalId: string | 
   ).bind(Date.now(), o.requestId, o.principalId, o.planId, o.model, o.ok ? 1 : 0, o.ok ? 200 : 502, o.err ?? null, o.cost, o.latency).run();
 }
 
+/** Kép mentése darabolva (a főrekord data_b64 mezője üres). */
+async function saveImageRow(env: Env, row: { fp: string; kind: string; title: string; model: string; mime: string; w: number; h: number; bytes: number; cost: number; latency: number; desc: string | null; b64: string }) {
+  const stmts = [
+    env.DB.prepare('DELETE FROM recipe_image_chunks WHERE fingerprint = ?').bind(row.fp),
+    env.DB.prepare('INSERT OR REPLACE INTO recipe_images (fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro, latency_ms, description, data_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(row.fp, Date.now(), row.kind, row.title, row.model, row.mime, row.w, row.h, row.bytes, row.cost, row.latency, row.desc, ''),
+  ];
+  for (let i = 0, n = 0; i < row.b64.length; i += CHUNK, n++) stmts.push(env.DB.prepare('INSERT INTO recipe_image_chunks (fingerprint, seq, data_b64) VALUES (?, ?, ?)').bind(row.fp, n, row.b64.slice(i, i + CHUNK)));
+  await env.DB.batch(stmts);
+}
+
+/** A kép base64-szövege (darabokból összefűzve, vagy a régi, egy soros tárolásból). */
+export async function loadImageB64(env: Env, fp: string, inline: string): Promise<string> {
+  if (inline) return inline;
+  const r = await env.DB.prepare('SELECT data_b64 FROM recipe_image_chunks WHERE fingerprint = ? ORDER BY seq').bind(fp).all<{ data_b64: string }>();
+  return r.results.map((x) => x.data_b64).join('');
+}
+
+export async function deleteImages(env: Env, where: 'one' | 'compare', fp?: string) {
+  if (where === 'one') await env.DB.batch([env.DB.prepare('DELETE FROM recipe_image_chunks WHERE fingerprint = ?').bind(fp), env.DB.prepare('DELETE FROM recipe_images WHERE fingerprint = ?').bind(fp)]);
+  else await env.DB.batch([env.DB.prepare("DELETE FROM recipe_image_chunks WHERE fingerprint IN (SELECT fingerprint FROM recipe_images WHERE kind = 'compare')"), env.DB.prepare("DELETE FROM recipe_images WHERE kind = 'compare'")]);
+}
+
 export type ImageResult =
   | { ok: true; image: { mime: string; data_base64: string; width: number; height: number }; shared: boolean; charged: boolean; model: string; cost_micro: number; latency_ms: number; stored_fp: string | null; description: string | null }
   | { ok: false; code: 'image_disabled' | 'image_unavailable' | 'no_existing'; detail?: string };
@@ -300,7 +327,7 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
   if (shared) {
     const ex = await env.DB.prepare('SELECT mime, width, height, data_b64 FROM recipe_images WHERE fingerprint = ? AND kind = ?').bind(fp, 'shared')
       .first<{ mime: string; width: number; height: number; data_b64: string }>();
-    if (ex) return { ok: true, image: { mime: ex.mime, data_base64: ex.data_b64, width: ex.width, height: ex.height }, shared: true, charged: false, model: '', cost_micro: 0, latency_ms: 0, stored_fp: fp, description: null };
+    if (ex) return { ok: true, image: { mime: ex.mime, data_base64: await loadImageB64(env, fp, ex.data_b64), width: ex.width, height: ex.height }, shared: true, charged: false, model: '', cost_micro: 0, latency_ms: 0, stored_fp: fp, description: null };
   }
   if (ctx.onlyExisting) return { ok: false, code: 'no_existing' };
   const model = ctx.model ?? cfg.model; const or = model.startsWith(OR_PREFIX) ? await orModels(env) : [];
@@ -314,7 +341,8 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
   const t0 = Date.now(); let cost = estimateCostMicro(cfg.width, cfg.height, model, or) ?? 0;
   try {
     const g = await generateImage(env, model, prompt, cfg.width, cfg.height);
-    const b64 = b64encode(g.bytes);
+    if (ctx.sample && g.bytes.length > MAX_STORED_BYTES) throw new Error('a kép túl nagy a tároláshoz (' + Math.round(g.bytes.length / 1e6) + ' MB)');
+    const b64 = g.b64 ?? b64encode(g.bytes);
     const sz = imageSize(g.bytes); const W = sz.w || cfg.width, H = sz.h || cfg.height;
     cost = (g.costMicro ?? estimateCostMicro(W, H, model, or) ?? 0) + descCost; const latency = Date.now() - t0;
     await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model, ok: true, cost: cost - descCost, latency });
@@ -325,8 +353,7 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
       const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM recipe_images WHERE kind = ?').bind(shared ? 'shared' : 'sample').first<{ n: number }>())?.n ?? 0;
       if (ctx.sample || n < cfg.storeMax) {
         storedFp = shared ? fp : 'sample-' + (await sha256Hex(ctx.requestId)).slice(0, 16);
-        await env.DB.prepare('INSERT OR REPLACE INTO recipe_images (fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro, latency_ms, description, data_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .bind(storedFp, Date.now(), kind, inp.title, model, g.mime, W, H, g.bytes.length, cost, latency, desc, b64).run();
+        await saveImageRow(env, { fp: storedFp, kind, title: inp.title, model, mime: g.mime, w: W, h: H, bytes: g.bytes.length, cost, latency, desc, b64 });
       }
     }
     return { ok: true, image: { mime: g.mime, data_base64: b64, width: W, height: H }, shared, charged: true, model, cost_micro: cost, latency_ms: latency, stored_fp: storedFp, description: desc };

@@ -481,7 +481,7 @@ async function pageSettings() {
   }));
 }
 
-const imState = { q: '', vendors: new Set(), rec: true, sel: new Set(), sort: 'price', cap: 0.25, desc: true, model: '' };
+const imState = { q: '', vendors: new Set(), rec: true, sel: new Set(), sort: 'price', cap: 0.25, desc: true, model: '', fails: {} };
 async function pageImages() {
   const d = await api('/images'); const c = d.settings;
   const kb = (b) => (b / 1024).toFixed(0) + ' KB';
@@ -515,7 +515,7 @@ async function pageImages() {
   const S = imState; S.model = c.model; $('#im-q').value = S.q; $('#im-rec').checked = S.rec;
   const lab = (id) => d.models.find((m) => m.id === id)?.label || id;
   const price = (m) => m.measured_usd ?? m.est_usd;
-  const priceTxt = (m) => (m.measured_usd != null ? `<strong>${m.measured_usd.toFixed(4)} USD</strong> <span class="muted">(mért)</span>` : m.est_usd != null ? `~${m.est_usd.toFixed(4)} USD` : '<span class="muted">ismeretlen, a futás után látszik</span>');
+  const priceTxt = (m) => (m.measured_usd != null ? `<strong>${m.measured_usd.toFixed(4)} USD</strong> <span class="muted">(mért)</span>` : m.est_usd != null ? `~${m.est_usd.toFixed(4)} USD${m.token_based ? ' <span class="muted">(token alapú becslés)</span>' : ''}` : '<span class="muted">ismeretlen, a futás után látszik</span>');
   const visible = () => { const q = S.q.trim().toLowerCase(); let l = d.models.filter((m) => !q || (m.label + ' ' + m.id + ' ' + m.vendor).toLowerCase().includes(q));
     if (S.vendors.size) l = l.filter((m) => S.vendors.has(m.vendor));
     if (S.rec && !q && !S.vendors.size) l = l.filter((m) => m.rec || S.sel.has(m.id) || m.id === S.model);
@@ -528,12 +528,12 @@ async function pageImages() {
         <label class="chk"><input type="checkbox" id="cm-desc" ${S.desc ? 'checked' : ''}> angol vizuális leírás a képmodellnek (szövegmodell írja, ~0,0005 USD/étel)</label>
         <button class="primary" id="cm-go">Összehasonlítás indítása</button>${ib('del', 'id="im-delsel"', 'Kijelöltek törlése a listából')}</div></div>` : '';
     view.querySelectorAll('[data-unsel]').forEach((b) => (b.onclick = () => { S.sel.delete(b.dataset.unsel); renderList(); }));
-    const go = $('#cm-go'); if (go) go.onclick = runCmp;
+    const go = $('#cm-go'); if (go) go.onclick = () => runCmp();
     const dl = $('#im-delsel'); if (dl) dl.onclick = () => { if (confirm(`Törlöd a kijelölt ${S.sel.size} modellt a listából?`)) act(async () => { await api('/images/hide', { method: 'POST', body: { ids: [...S.sel] } }); S.sel.clear(); await pageImages(); }); }; };
   const renderList = () => { const l = visible(); const vs = {}; d.models.forEach((m) => { vs[m.vendor] = (vs[m.vendor] || 0) + 1; });
     $('#im-vend').innerHTML = Object.entries(vs).sort().map(([v, n]) => `<button class="chip ${S.vendors.has(v) ? 'active' : ''}" data-v="${esc(v)}">${esc(v)} <span class="muted">${n}</span></button>`).join('');
     $('#im-tbl').innerHTML = `<tr><th></th><th>Modell</th><th>Gyártó</th><th class="n"><a href="#" data-sort="price">Ár / kép ${S.sort === 'price' ? '↑' : ''}</a></th><th>Típus</th><th class="act">Műveletek</th></tr>` + (l.map((m) => `<tr data-id="${esc(m.id)}"><td><input type="checkbox" data-cm="${esc(m.id)}" ${S.sel.has(m.id) ? 'checked' : ''}></td>
-      <td><strong>${esc(m.label)}</strong>${m.rec ? ' <span class="badge ok">ajánlott</span>' : ''}${m.id === S.model ? ' <span class="badge ok">használt</span>' : ''}<div class="muted">${esc(m.note)}</div></td><td>${esc(m.vendor)}</td><td class="n">${priceTxt(m)}</td>
+      <td><strong>${esc(m.label)}</strong>${m.rec ? ' <span class="badge ok">ajánlott</span>' : ''}${m.id === S.model ? ' <span class="badge ok">használt</span>' : ''}<div class="muted" ${m.raw_price ? `title="${esc(m.raw_price)}"` : ''}>${esc(m.note)}</div></td><td>${esc(m.vendor)}</td><td class="n">${priceTxt(m)}</td>
       <td>${m.paid ? '<span class="badge bad">fizetős</span>' : '<span class="badge ok">ingyenes keretből</span>'}</td>
       <td class="act">${m.id === S.model ? '' : ib('approve', 'data-use="1"', 'Ezt használja az app')} ${m.id === S.model ? '' : ib('del', 'data-rm="1"', 'Törlés a listából')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nincs találat. Töröld a szűrőket, vagy kapcsold ki a „csak az ajánlottak” kapcsolót.</td></tr>');
     $('#im-cur').textContent = lab(S.model); const m0 = d.models.find((m) => m.id === S.model); view.querySelectorAll('.imsz input').forEach((i) => { i.disabled = m0 && !m0.sizable; }); $('#im-note').textContent = m0 ? m0.note + (m0.sizable ? '' : ' A méret mezők ennél a modellnél nem érvényesek.') : '';
@@ -553,25 +553,37 @@ async function pageImages() {
     let off = 0, priced = 0, sample = ''; for (let i = 0; i < 20; i++) { $('#cm-prog').textContent = `Árak lekérése (${off}/${r.count})…`; const x = await api('/images/or-prices', { method: 'POST', body: { offset: off } }); priced += x.priced; sample = sample || x.sample; off = x.next; if (x.done) break; }
     toast(`OpenRouter: ${r.count} képmodell, ${priced} ára ismert`); if (!priced) console.log('ár-minta:', sample); await pageImages();
   } catch (e) { toast('Hiba: ' + e.message); } finally { b.disabled = false; } };
-  const renderCmp = (rows) => { const by = {}; rows.forEach((r) => { (by[r.model] = by[r.model] || []).push(r); });
-    $('#cm-res').innerHTML = rows.length ? `<table><tr><th>Modell</th>${DISHES.map((x) => `<th>${esc(x[0])}</th>`).join('')}<th class="n">Összesen</th></tr>${Object.entries(by).map(([m, rs]) => `<tr><td><strong>${esc(lab(m))}</strong></td>${DISHES.map((x) => { const r = rs.find((y) => y.title === x[0]); return r ? `<td><img class="zoom cmp-img" src="/admin/api/images/${encodeURIComponent(r.fingerprint)}/data" alt="${esc(lab(m) + ' – ' + r.title)}"><div class="muted">${(r.cost_usd_micro / 1e6).toFixed(4)} USD · ${(r.latency_ms / 1000).toFixed(1)} s · ${r.width}×${r.height}</div>${r.description ? `<details><summary class="muted">leírás</summary><div class="muted" style="max-width:220px">${esc(r.description)}</div></details>` : ''}</td>` : '<td class="muted">–</td>'; }).join('')}<td class="n">${(rs.reduce((a, r) => a + r.cost_usd_micro, 0) / 1e6).toFixed(4)} USD<br><span class="muted">átl. ${(rs.reduce((a, r) => a + r.latency_ms, 0) / rs.length / 1000).toFixed(1)} s</span></td></tr>`).join('')}</table>` : '<p class="muted">Még nincs összehasonlítás.</p>';
+  const renderCmp = (rows) => { const by = {}; rows.forEach((r) => { (by[r.model] = by[r.model] || []).push(r); }); Object.keys(S.fails).forEach((m) => { by[m] = by[m] || []; });
+    const cell = (m, rs, x) => { const r = rs.find((y) => y.title === x[0]); if (r) return `<td><img class="zoom cmp-img" src="/admin/api/images/${encodeURIComponent(r.fingerprint)}/data" alt="${esc(lab(m) + ' – ' + r.title)}"><div class="muted">${(r.cost_usd_micro / 1e6).toFixed(4)} USD · ${(r.latency_ms / 1000).toFixed(1)} s · ${r.width}×${r.height}</div>${r.description ? `<details><summary class="muted">leírás</summary><div class="muted" style="max-width:220px">${esc(r.description)}</div></details>` : ''}</td>`;
+      const f = S.fails[m]?.[x[0]]; return `<td class="${f ? 'bad-txt' : 'muted'}" style="max-width:220px">${f ? esc(f) : 'nem készült el'}</td>`; };
+    $('#cm-res').innerHTML = Object.keys(by).length ? `<table><tr><th>Modell</th>${DISHES.map((x) => `<th>${esc(x[0])}</th>`).join('')}<th class="n">Összesen</th><th class="act">Művelet</th></tr>${Object.entries(by).map(([m, rs]) => `<tr><td><strong>${esc(lab(m))}</strong></td>${DISHES.map((x) => cell(m, rs, x)).join('')}<td class="n">${(rs.reduce((a, r) => a + r.cost_usd_micro, 0) / 1e6).toFixed(4)} USD${rs.length ? `<br><span class="muted">átl. ${(rs.reduce((a, r) => a + r.latency_ms, 0) / rs.length / 1000).toFixed(1)} s</span>` : ''}</td><td class="act">${rs.length < DISHES.length ? ib('go', `data-retry="${esc(m)}"`, 'A hiányzó képek újrakészítése') : ''}</td></tr>`).join('')}</table>` : '<p class="muted">Még nincs összehasonlítás.</p>';
+    view.querySelectorAll('[data-retry]').forEach((bt) => (bt.onclick = () => runCmp([bt.dataset.retry])));
     view.querySelectorAll('#cm-res img.zoom').forEach((im) => im.addEventListener('click', () => openModal({ title: im.alt, wide: true, html: `<img src="${im.src}" alt="${esc(im.alt)}" style="width:100%;height:auto;border-radius:10px;display:block">` }))); };
-  renderCmp(d.compare);
-  $('#cm-clear').onclick = () => { if (confirm('Törlöd az összehasonlító képeket?')) act(async () => { await api('/images/compare', { method: 'DELETE' }); pageImages(); }); };
-  async function runCmp() {
-    const cs = [...S.sel]; if (!cs.length) return; S.cap = parseFloat($('#cm-cap').value) || 0.25; S.desc = $('#cm-desc').checked;
-    let spent = 0; const descs = {}; const rows = [...d.compare]; const b = $('#cm-go'); b.disabled = true;
+  let cmpRows = d.compare;
+  renderCmp(cmpRows);
+  $('#cm-clear').onclick = () => { if (confirm('Törlöd az összehasonlító képeket?')) act(async () => { await api('/images/compare', { method: 'DELETE' }); S.fails = {}; pageImages(); }); };
+  async function runCmp(only) {
+    const cs = only || [...S.sel]; if (!cs.length) return; const capEl = $('#cm-cap'); if (capEl) S.cap = parseFloat(capEl.value) || 0.25; const dEl = $('#cm-desc'); if (dEl) S.desc = dEl.checked;
+    let spent = 0; const descs = {}; const go = $('#cm-go'); if (go) go.disabled = true; let stop = '';
     try {
-      outer: for (const id of cs) for (const [t, ing] of DISHES) {
-        if (spent >= S.cap) { toast(`A költségplafon (${S.cap} USD) elfogyott, a futás megállt`); break outer; }
-        $('#cm-prog').textContent = `Készül: ${lab(id)} – ${t} (eddig ${spent.toFixed(4)} USD)`;
-        try {
-          if (S.desc && !descs[t]) { const dr = await api('/images/describe', { method: 'POST', body: { title: t, ingredients: ing } }); descs[t] = dr.description; spent += dr.cost_usd; }
-          const r = await api('/images/compare', { method: 'POST', body: { model: id, title: t, ingredients: ing, description: S.desc ? descs[t] : '' } }); spent += r.cost_usd;
-          rows.unshift({ fingerprint: r.fingerprint, model: id, title: t, description: r.description, width: r.width, height: r.height, cost_usd_micro: Math.round(r.cost_usd * 1e6), latency_ms: r.latency_ms }); renderCmp(rows); }
-        catch (e) { toast('Hiba: ' + e.message); break outer; }
+      for (const id of cs) {
+        S.fails[id] = S.fails[id] || {};
+        for (const [t, ing] of DISHES) {
+          if (cmpRows.some((r) => r.model === id && r.title === t)) continue;   // már van ilyen kép (újraindításnál csak a hiányzók készülnek)
+          if (stop) { S.fails[id][t] = stop; continue; }
+          if (spent >= S.cap) { stop = `kihagyva: a költségplafon (${S.cap} USD) elfogyott`; S.fails[id][t] = stop; continue; }
+          $('#cm-prog').textContent = `Készül: ${lab(id)} – ${t} (eddig ${spent.toFixed(4)} USD)`;
+          try {
+            if (S.desc && !descs[t]) { const dr = await api('/images/describe', { method: 'POST', body: { title: t, ingredients: ing } }); descs[t] = dr.description; spent += dr.cost_usd; }
+            const r = await api('/images/compare', { method: 'POST', body: { model: id, title: t, ingredients: ing, description: S.desc ? descs[t] : '' } }); spent += r.cost_usd;
+            delete S.fails[id][t];
+            cmpRows = [{ fingerprint: r.fingerprint, model: id, title: t, description: r.description, width: r.width, height: r.height, cost_usd_micro: Math.round(r.cost_usd * 1e6), latency_ms: r.latency_ms }, ...cmpRows];
+          } catch (e) { S.fails[id][t] = 'hiba: ' + e.message; }
+          renderCmp(cmpRows);
+        }
+        if (!Object.keys(S.fails[id]).length) delete S.fails[id];
       }
-    } finally { $('#cm-prog').textContent = `Kész, tényleges költség: ${spent.toFixed(4)} USD. A mért árak a listában a modellek mellett látszanak a következő betöltéstől.`; if ($('#cm-go')) $('#cm-go').disabled = false; }
+    } finally { renderCmp(cmpRows); $('#cm-prog').textContent = `Kész, tényleges költség: ${spent.toFixed(4)} USD.${stop ? ' ' + stop + '.' : ''} A mért árak a listában a következő betöltéstől látszanak.`; const g2 = $('#cm-go'); if (g2) g2.disabled = false; }
   }
   renderList();
   $('#im-save').onclick = () => act(async () => { await api('/settings', { method: 'PUT', body: { recipe_image_enabled: $('#im-en').checked ? '1' : '0', image_width: $('#im-w').value, image_height: $('#im-h').value, image_daily_max: $('#im-max').value, image_daily_usd: $('#im-usd').value, image_store_max: $('#im-store').value } }); pageImages(); });

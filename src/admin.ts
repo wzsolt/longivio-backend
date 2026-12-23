@@ -8,7 +8,7 @@ import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts'
 import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
 import { errorJson, json } from './util.ts';
-import { describeDish, fillOrPrices, hiddenModels, isRecommended, IMAGE_MODELS, OR_PREFIX, b64decode, checkImageInput, estimateCostMicro, fetchOrImageModels, imageSettings, imageUsageToday, isKnownImageModel, orModels, parseImageInput, recipeImage } from './images.ts';
+import { orPerImageUsd, deleteImages, loadImageB64, describeDish, fillOrPrices, hiddenModels, isRecommended, IMAGE_MODELS, OR_PREFIX, b64decode, checkImageInput, estimateCostMicro, fetchOrImageModels, imageSettings, imageUsageToday, isKnownImageModel, orModels, parseImageInput, recipeImage } from './images.ts';
 
 const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'sync_interval_days', 'litellm_url', 'open_pro_for_attested', 'allow_sandbox_receipts', 'allow_dev_attest', 'chat_messages_per_conversation', 'recipe_image_enabled', 'image_model', 'image_width', 'image_height', 'image_daily_max', 'image_daily_usd', 'image_store_max'];
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -192,7 +192,7 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         const vendorOf = (id: string) => id.split('/')[0]!.replace(/^@cf$/, 'cloudflare');
         const all = [
           ...IMAGE_MODELS.map((m) => ({ id: m.id, label: m.label, note: m.note, paid: m.paid, sizable: m.sizable, est_usd: usd(m.micro(cfg.width, cfg.height)), provider: 'Workers AI', vendor: m.id.split('/')[1] ?? 'cloudflare', rec: isRecommended(m.id, m.label) })),
-          ...or.map((m) => ({ id: OR_PREFIX + m.id, label: m.name, note: 'OpenRouter' + (m.price_note ? ' · ' + m.price_note : ''), paid: true, sizable: false, est_usd: m.price_usd, provider: 'OpenRouter', vendor: vendorOf(m.id), rec: isRecommended(m.id, m.name) })),
+          ...or.map((m) => ({ id: OR_PREFIX + m.id, label: m.name, note: 'OpenRouter', raw_price: m.price_note, token_based: m.price_usd != null && m.price_usd < 0.001, paid: true, sizable: false, est_usd: orPerImageUsd(m.price_usd), provider: 'OpenRouter', vendor: vendorOf(m.id), rec: isRecommended(m.id, m.name) })),
         ].map((m) => ({ ...m, measured_usd: meas.get(m.id) ?? null }));
         const models = all.filter((m) => !hidden.includes(m.id) || m.id === cfg.model);
         const hiddenList = all.filter((m) => hidden.includes(m.id)).map((m) => ({ id: m.id, label: m.label }));
@@ -244,7 +244,7 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         if (!r.ok) return errorJson(502, r.code, 'a kép nem készült el' + ('detail' in r && r.detail ? ': ' + r.detail : ''));
         return json({ ok: true, fingerprint: r.stored_fp, cost_usd: r.cost_micro / 1e6, latency_ms: r.latency_ms, description: r.description, width: r.image.width, height: r.image.height });
       }
-      if (seg[1] === 'compare' && method === 'DELETE') { await db.prepare("DELETE FROM recipe_images WHERE kind = 'compare'").run(); await audit(env, who, 'image.compare_clear'); return json({ ok: true }); }
+      if (seg[1] === 'compare' && method === 'DELETE') { await deleteImages(env, 'compare'); await audit(env, who, 'image.compare_clear'); return json({ ok: true }); }
       if (seg.length === 1 && method === 'POST') {   // próbakép: a funkció-kapcsolótól függetlenül, a napi korláton belül
         const inp = parseImageInput({ title: body.title, ingredients: String(body.ingredients ?? '').split(',').map((x: string) => x.trim()) });
         if (!inp) return errorJson(400, 'bad_request', 'cím és legalább egy hozzávaló kell (vesszővel elválasztva)');
@@ -258,10 +258,10 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       if (seg[2] === 'data' && method === 'GET') {
         const row = await db.prepare('SELECT mime, data_b64 FROM recipe_images WHERE fingerprint = ?').bind(fp).first<{ mime: string; data_b64: string }>();
         if (!row) return errorJson(404, 'not_found', 'nincs ilyen kép');
-        return new Response(b64decode(row.data_b64), { headers: { 'content-type': row.mime, 'cache-control': 'private, max-age=3600' } });
+        return new Response(b64decode(await loadImageB64(env, fp, row.data_b64)), { headers: { 'content-type': row.mime, 'cache-control': 'private, max-age=3600' } });
       }
       if (seg.length === 2 && method === 'DELETE') {
-        await db.prepare('DELETE FROM recipe_images WHERE fingerprint = ?').bind(fp).run();
+        await deleteImages(env, 'one', fp);
         await audit(env, who, 'image.delete', { fp: fp.slice(0, 12) });
         return json({ ok: true });
       }
