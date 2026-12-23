@@ -128,6 +128,7 @@ try {
   const chatc2 = await C({ chat_ref: c1j.chat_ref }); const chatc2j: any = await chatc2.json(); assert.equal(chatc2j.conversation.messages_used, 2); assert.equal(chatc2j.remaining.weekly_used, wk1, 'a beszélgetés további üzenete ingyenes');
   const fixedCtx = { ...ctxChat, week: { days: [{ date: CHAT_DAY, meals: [{ meal: 'dinner', courses: [{ course: 'main', title: 'Rögzített étel', fixed: true }] }] }] } };
   const cFixed: any = await (await C({ context: fixedCtx }, 'u24')).json(); assert.ok(!cFixed.data.menu_actions.some((a: any) => a.meal === 'dinner' && a.course === 'main'), 'rögzített fogás nem módosítható');
+  const cReq: any = await (await C({ context: { ...ctxChat, required_recipes: [{ id: 'rx9', title: 'Kötelező étel' }] } }, 'u25')).json(); assert.deepEqual(cReq.data.missing_required, ['rx9'], 'a kötelező étel hiánya jelezve');
   const cOther = await C({ chat_ref: c1j.chat_ref }, 'u21'); const cOtherJ: any = await cOther.json(); assert.notEqual(cOtherJ.chat_ref, c1j.chat_ref, 'idegen chat_ref új beszélgetés');
   const sse = await C({ chat_ref: c1j.chat_ref }, 'u20', 'pro_monthly', 'text/event-stream'); assert.ok(String(sse.headers.get('content-type')).startsWith('text/event-stream'));
   const txt = await sse.text(); const evs = txt.split('\n\n').filter((x) => x.startsWith('event:'));

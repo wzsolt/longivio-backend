@@ -10,6 +10,7 @@ export interface ChatInput {
   language: string;
   messages: { role: 'user' | 'assistant'; content: string }[];
   week: { days: { date: string; meals: { meal: string; courses: { course: string; title: string; fixed?: true }[] }[] }[] };
+  required_ids: string[];
   my_recipes: { id: string; title: string; meal_types: string[]; tags: string[]; time_minutes?: number }[];
   params: Record<string, unknown>;
   focus?: { day: string; meal?: string };
@@ -36,6 +37,15 @@ export function parseChat(body: any): ChatInput | { error: string } {
     tags: (Array.isArray(r?.tags) ? r.tags : []).slice(0, 4).map((x: any) => clip(x, 20)),
     ...(Number.isInteger(r?.time_minutes) ? { time_minutes: r.time_minutes } : {}),
   })).filter((r: any) => r.id && r.title);
+  const req = (Array.isArray(body?.context?.required_recipes) ? body.context.required_recipes : []).slice(0, 20).map((r: any) => ({
+    id: clip(typeof r === 'string' ? r : r?.id, 40), title: clip(r?.title, 80),
+    meal_types: (Array.isArray(r?.meal_types) ? r.meal_types : []).slice(0, 4).map((x: any) => clip(x, 12)), tags: [] as string[],
+    ...(Number.isInteger(r?.time_minutes) ? { time_minutes: r.time_minutes } : {}),
+  })).filter((r: any) => r.id);
+  const byId = new Map<string, any>(my.map((r: any) => [r.id, r]));
+  for (const r of req) { if (!byId.has(r.id) && r.title) byId.set(r.id, r); else if (byId.has(r.id) && r.title && !byId.get(r.id).title) byId.set(r.id, r); }   // a kötelező étel akkor is bekerül a listába, ha a 60-asba nem fért
+  const myAll = [...byId.values()];
+  const required_ids = [...new Set(req.map((r: any) => r.id).filter((x: string) => byId.has(x)))] as string[];
   const s = body?.context?.settings ?? {};
   const params = sanitizeParams(s);
   if (Number.isInteger(s?.servings) && s.servings > 0 && s.servings <= 20) params.servings = s.servings;
@@ -48,19 +58,19 @@ export function parseChat(body: any): ChatInput | { error: string } {
   const f = body?.focus;
   const focus = f && DAY.test(String(f.day)) ? { day: String(f.day), ...(CHAT_MEALS.includes(String(f.meal)) ? { meal: String(f.meal) } : {}) } : undefined;
   const user_texts = [...messages.map((m: any) => m.content), String(params.notes ?? ''), ...((params.avoid_ingredients as string[]) ?? []), ...((params.prefer_ingredients as string[]) ?? [])];
-  return { language, messages, week: { days }, my_recipes: my, params, ...(focus ? { focus } : {}), user_texts };
+  return { language, messages, week: { days }, my_recipes: myAll, required_ids, params, ...(focus ? { focus } : {}), user_texts };
 }
 
 /** A modellnek szóló bemenet (JSON-szöveg). */
 export function chatUserJson(i: ChatInput): string {
-  return JSON.stringify({ language: i.language, params: i.params, ...(i.focus ? { focus: i.focus } : {}), messages: i.messages, week: i.week, my_recipes: i.my_recipes });
+  return JSON.stringify({ language: i.language, params: i.params, ...(i.focus ? { focus: i.focus } : {}), messages: i.messages, week: i.week, my_recipes: i.my_recipes, ...(i.required_ids.length ? { required_recipe_ids: i.required_ids } : {}) });
 }
 
 /**
  * A modell válaszának szerveroldali szűrése: a szabályt sértő új recept és a rá hivatkozó művelet kiesik,
  * a nem létező nap, saját recept vagy új recept hivatkozású művelet is. A menüt a szerver soha nem módosítja, csak javaslatot ad.
  */
-export function finalizeChat(data: any, i: ChatInput): { reply: string; recipes: any[]; menu_actions: any[]; dropped: number } {
+export function finalizeChat(data: any, i: ChatInput): { reply: string; recipes: any[]; menu_actions: any[]; dropped: number; missing_required: string[] } {
   let dropped = 0;
   const days = new Set(i.week.days.map((d) => d.date));
   const own = new Set(i.my_recipes.map((r) => r.id));
@@ -85,5 +95,10 @@ export function finalizeChat(data: any, i: ChatInput): { reply: string; recipes:
     if (a.new_ref && keep.has(a.new_ref)) { actions.push({ action: a.action, day: a.day, meal: a.meal, course: a.course, recipe: { new_ref: a.new_ref } }); continue; }
     dropped++;
   }
-  return { reply: String(data?.reply ?? ''), recipes, menu_actions: actions.slice(0, 80), dropped };
+  const final = actions.slice(0, 80);
+  const inWeek = new Set(i.week.days.flatMap((d) => d.meals.flatMap((m) => m.courses.map((c) => c.title.toLowerCase()))));
+  const used = new Set(final.filter((a) => a.recipe?.own_id).map((a) => a.recipe.own_id));
+  const title = new Map(i.my_recipes.map((r) => [r.id, r.title.toLowerCase()]));
+  const missing_required = i.required_ids.filter((id) => !used.has(id) && !inWeek.has(title.get(id) ?? '\u0000'));
+  return { reply: String(data?.reply ?? ''), recipes, menu_actions: final, dropped, missing_required };
 }
