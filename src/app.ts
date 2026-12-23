@@ -115,7 +115,8 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
       await release(env, id.principalId, taskId, ms, reservation);
       return json({ error: { code: 'rule_violation', message: 'a javasolt receptek nem feleltek meg a kerülendő összetevőknek vagy az étrendnek, nem vontunk le keretet' }, request_id: requestId }, 503);
     }
-    res.data = { ...res.data, recipes: kept };
+    const want = ((params.meal_types as string[]) ?? []);
+    res.data = { ...res.data, recipes: kept.map((r: any) => (r.meal_types?.length || !want.length ? r : { ...r, meal_types: want })) };   // ha a modell nem adott érthető étkezés-típust, a kért típus kerül a receptre
   }
   if (task.cache_recipes) {
     ctx.waitUntil(cacheRecipes(env, res.data, sanitizeParams(body?.params), language, res.provider_id, res.model).catch(() => 0));
@@ -231,6 +232,13 @@ async function runRefine(req: Request, env: Env, bodyBytes: Uint8Array, fetchFn?
   if (bad.length) {
     await undo();
     return json({ error: { code: 'avoided_allergen', message: 'a módosított recept kerülendő összetevőt vagy az étrendnek nem megfelelőt tartalmazna, nem vontunk le keretet', detail: bad }, request_id: requestId }, 503);
+  }
+  if (!out.meal_types?.length) out.meal_types = recipe.meal_types;
+  // A finomított változat (gyors gomb vagy hozzávalócsere alapján) a gyorsítótárba is bekerül, hogy az adminban látszódjon.
+  // A szabad szöveges kérésből készült nem kerül be, mert személyes tartalom lehet.
+  if (kinds[0] !== 'input' && !params.notes) {
+    const tag = kinds[0] === 'change' ? String(body.change) : 'swap_' + String(body.swap.action);
+    await cacheRecipes(env, res.data, params, language, res.provider_id, res.model, { refined_by: tag }).catch(() => 0);
   }
   if (!known) {   // ismeretlen vagy lejárt hivatkozás: új lánc, ingyenes finomítás nélkül
     chainId = crypto.randomUUID();

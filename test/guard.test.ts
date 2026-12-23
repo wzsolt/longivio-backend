@@ -90,3 +90,10 @@ test('szabály-ellenőrzés és paraméter-tisztítás', async () => {
   const p: any = sanitizeParams({ avoid_ingredients: ['Gomba', 'x', 'a'.repeat(60)], prefer_ingredients: ['bazsalikom'], approaches: ['cheap', 'nope'], notes: '  sok\n\ttér ' + 'x'.repeat(500) });
   assert.deepEqual(p.avoid_ingredients, ['gomba']); assert.deepEqual(p.approaches, ['cheap']); assert.ok(p.notes.length <= 400 && !p.notes.includes('\n'));
 });
+
+test('étkezés-típus: nyelvfüggetlen kulcsokra képezés', async () => {
+  const { normalizeMealTypes } = await import('../src/guard.ts');
+  assert.deepEqual(normalizeMealTypes(['leves', 'Főétel', 'dessert', 'ismeretlen']).sort(), ['dessert', 'main', 'soup']);
+  assert.deepEqual(normalizeMealTypes(['Abendessen', 'Beilage', 'cena']).sort(), ['dinner', 'side']);
+  assert.deepEqual(normalizeMealTypes('nem lista'), []);
+});

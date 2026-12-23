@@ -8,7 +8,7 @@ export const ALLERGEN_GROUPS = [
 ] as const;
 
 export const APPROACHES = ['balanced', 'mediterranean', 'plant_based', 'flexible', 'family_friendly', 'quick_weekdays', 'cheap', 'seasonal', 'use_leftovers', 'varied'] as const;
-const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack', 'dessert', 'soup', 'main', 'side', 'salad'];
+export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack', 'dessert', 'soup', 'main', 'side', 'salad'];
 
 const strList = (v: unknown, allowed?: readonly string[], max = 12): string[] =>
   (Array.isArray(v) ? v : [])
@@ -47,12 +47,13 @@ export async function fingerprint(title: string, ingredientNames: string[]): Pro
 }
 
 /** A generált receptek mentése. Felhasználó-, kérés- és eszközazonosítót szándékosan nem tárol. */
-export async function cacheRecipes(env: Env, data: any, params: any, language: string, provider: string, model: string): Promise<number> {
+export async function cacheRecipes(env: Env, data: any, params: any, language: string, provider: string, model: string, extra: Record<string, string> = {}): Promise<number> {
   const list: any[] = Array.isArray(data?.recipes) ? data.recipes : [];
   const clean = sanitizeParams(params);
   // Személyes vagy egyedi kérés (megjegyzés) alapján készült receptet nem tárolunk; a személyes jellegű listák sem kerülnek a paraméterek közé.
   if (clean.notes) return 0;
   delete clean.avoid_ingredients; delete clean.prefer_ingredients; delete clean.notes;
+  Object.assign(clean, extra);   // pl. refined_by: 'simpler' (a finomított változat jelölése)
   let saved = 0;
   for (const r of list) {
     if (typeof r?.title !== 'string' || !Array.isArray(r?.ingredients)) continue;
