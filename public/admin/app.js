@@ -33,6 +33,34 @@ function toast(msg, kind) {
   while (box.children.length > 4) box.firstElementChild.remove();
 }
 // Ikonok (Font Awesome Free, CC BY 4.0; icons.js): ugyanaz a művelet mindenhol ugyanazt az ikont kapja a felirata alapján.
+
+// Közös modál: minden szerkesztő és részletező ezt használja. Mentetlen módosításnál sem a háttérre kattintás, sem az Esc nem zár (megerősítést kér).
+function openModal({ title, html, wide = false, onMount }) {
+  const prev = document.activeElement;
+  const ov = document.createElement('div'); ov.className = 'modal-ov';
+  ov.innerHTML = `<div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-h"><h2></h2><button class="icon-btn modal-x" aria-label="Bezárás" title="Bezárás">${ic('xmark')}</button></div><div class="modal-b">${html}</div></div>`;
+  $('h2', ov).textContent = title;
+  let dirty = false;
+  const box = $('.modal', ov);
+  const close = (force = false) => {
+    if (!force && dirty && !confirm('Vannak el nem mentett módosítások. Biztosan bezárod?')) return false;
+    document.removeEventListener('keydown', onKey, true); ov.classList.remove('in'); setTimeout(() => ov.remove(), 180);
+    document.body.classList.toggle('modal-open', document.querySelectorAll('.modal-ov').length > 1);
+    prev?.focus?.(); return true;
+  };
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  document.addEventListener('keydown', onKey, true);
+  ov.addEventListener('mousedown', (e) => { if (e.target === ov) { if (dirty) { box.classList.remove('shake'); void box.offsetWidth; box.classList.add('shake'); toast('Nem mentett módosítások: a Mégse vagy a Bezárás gombbal zárhatod.', 'ok'); } else close(); } });
+  $('.modal-x', ov).onclick = () => close();
+  box.addEventListener('input', () => { dirty = true; }); box.addEventListener('change', () => { dirty = true; });
+  box.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
+  document.body.appendChild(ov); document.body.classList.add('modal-open');
+  requestAnimationFrame(() => ov.classList.add('in'));
+  onMount?.(box, { close, clean: () => { dirty = false; } });
+  (box.querySelector('input:not([type=checkbox]),textarea,select') || $('.modal-x', ov)).focus();
+  return { box, close };
+}
+
 const ic = (n) => { const i = window.IC?.[n]; return i ? `<svg class="ic" viewBox="0 0 ${i[0]} 512" aria-hidden="true" focusable="false"><path fill="currentColor" d="${i[1]}"/></svg>` : ''; };
 const BTN_ICONS = [[/Kulcs törlése|Töröl|Törlés/, 'trash-can'], [/Hiba törlése|Újra ?engedélyez|Újrafuttat/, 'rotate-left'], [/Kulcs mentése|Mentés/, 'floppy-disk'], [/Kulcs megadása/, 'key'],
   [/frissít|Frissít|Betölt/, 'arrows-rotate'], [/Hozzáadás|Felvesz|Új /, 'plus'], [/Teszt|Kapcsolat/, 'plug'], [/Bekapcsol|Kikapcsol/, 'power-off'], [/Jóváhagy/, 'check'],
@@ -182,19 +210,18 @@ async function pageProviders() {
     ${list.map((p) => `<div class="panel prov" data-id="${esc(p.id)}">
       <h3>${esc(p.name)}${['openai', 'anthropic', 'gemini', 'openrouter'].includes(p.id) ? '' : ` <span class="muted">(${esc(p.id)} · ${esc(p.kind)})</span>`} ${stBadge(p.status)} ${p.enabled ? '<span class="badge ok">bekapcsolva</span>' : '<span class="badge warn">kikapcsolva</span>'}</h3>
       ${p.status_detail ? `<div class="muted">${esc(p.status_detail)}</div>` : ''}
-      <details><summary class="muted">Haladó: alap-URL</summary><div class="row"><label>Alap-URL <input class="base" size="40" value="${esc(p.base_url)}"></label><button data-a="saveurl">Mentés</button></div></details>
-      <div class="row"><label>API-kulcs <input class="key" type="password" autocomplete="off" placeholder="${p.has_key ? '•••• ' + esc(p.key_last4 || '') : 'nincs beállítva'}" size="34"></label>
-        <button data-a="setkey" class="primary">Kulcs mentése</button>${p.has_key ? '<button data-a="delkey" class="danger">Kulcs törlése</button>' : ''}</div>
+      <div class="row"><span class="muted">API-kulcs: ${p.has_key ? '•••• ' + esc(p.key_last4 || '') : 'nincs beállítva'}</span><button data-a="setkey" class="primary">${p.has_key ? 'Kulcs cseréje' : 'Kulcs megadása'}</button>${p.has_key ? '<button data-a="delkey" class="danger">Kulcs törlése</button>' : ''}<button data-a="url">Haladó: alap-URL</button></div>
       <div class="row"><button data-a="toggle">${p.enabled ? 'Kikapcsolás' : 'Bekapcsolás'}</button><button data-a="test">Kapcsolat és modell-lista teszt</button>${p.status !== 'ok' ? '<button data-a="reset">Hiba törlése</button>' : ''}<span class="res muted"></span></div></div>`).join('')}
-    <h2>Új OpenAI-kompatibilis szolgáltató</h2><div class="panel"><div class="row">
-      <input id="np-id" placeholder="azonosító (pl. mistral)"><input id="np-name" placeholder="név"><input id="np-url" size="34" placeholder="https://…/v1"><button id="np-add" class="primary">Hozzáadás</button></div></div>`;
+    <div class="row"><button id="np-open" class="primary">Új OpenAI-kompatibilis szolgáltató</button></div>`;
   view.querySelectorAll('.prov').forEach((el) => {
     const id = el.dataset.id; const res = $('.res', el);
     el.addEventListener('click', (e) => {
       const a = e.target.dataset?.a; if (!a) return;
       const p = list.find((x) => x.id === id);
-      if (a === 'saveurl') act(() => api(`/providers/${id}`, { method: 'PUT', body: { base_url: $('.base', el).value } }));
-      if (a === 'setkey') { const k = $('.key', el).value; if (!k) return toast('Írd be a kulcsot'); act(async () => { await api(`/providers/${id}/key`, { method: 'PUT', body: { key: k } }); toast('Kulcs elmentve, modell-lista betöltése…'); await api('/catalog/sync', { method: 'POST' }).catch(() => {}); pageProviders(); }, 'Kulcs elmentve, a modell-lista betöltve'); }
+      if (a === 'url') openModal({ title: `Alap-URL: ${p.name}`, html: `<label>Alap-URL <input class="base" size="46" value="${esc(p.base_url)}"></label><div class="row modal-f"><button data-a="saveurl" class="primary">Mentés</button><button data-close>Mégse</button></div>`,
+        onMount: (box, { close, clean }) => box.addEventListener('click', (ev) => { if (ev.target.dataset?.a === 'saveurl') act(async () => { await api(`/providers/${id}`, { method: 'PUT', body: { base_url: $('.base', box).value } }); clean(); close(); pageProviders(); }); }) });
+      if (a === 'setkey') openModal({ title: `API-kulcs: ${p.name}`, html: `<p class="muted">A kulcsot csak beírni lehet, visszaolvasni nem: titkosítva tárolódik.</p><label>API-kulcs <input class="key" type="password" autocomplete="off" placeholder="${p.has_key ? '•••• ' + esc(p.key_last4 || '') : 'nincs beállítva'}" size="46"></label><div class="row modal-f"><button data-a="savekey" class="primary">Kulcs mentése</button><button data-close>Mégse</button></div>`,
+        onMount: (box, { close, clean }) => box.addEventListener('click', (ev) => { if (ev.target.dataset?.a !== 'savekey') return; const k = $('.key', box).value; if (!k) return toast('Írd be a kulcsot'); act(async () => { await api(`/providers/${id}/key`, { method: 'PUT', body: { key: k } }); clean(); close(); toast('Kulcs elmentve, modell-lista betöltése…'); await api('/catalog/sync', { method: 'POST' }).catch(() => {}); pageProviders(); }, 'Kulcs elmentve, a modell-lista betöltve'); }) });
       if (a === 'delkey') { if (confirm('Törlöd a kulcsot? A szolgáltató kikapcsol.')) act(async () => { await api(`/providers/${id}/key`, { method: 'DELETE' }); pageProviders(); }); }
       if (a === 'toggle') act(async () => { await api(`/providers/${id}`, { method: 'PUT', body: { enabled: !p.enabled } }); pageProviders(); });
       if (a === 'reset') act(async () => { await api(`/providers/${id}/reset`, { method: 'POST' }); pageProviders(); });
@@ -202,7 +229,8 @@ async function pageProviders() {
         res.textContent = r.ok ? `Rendben (${r.latency_ms} ms), ${r.model_count} modell.` + (r.missing_models?.length ? ` Hiányzik a listából: ${r.missing_models.join(', ')}` : '') : `Hiba: ${r.error}`; }).catch((er) => { res.textContent = 'Hiba: ' + er.message; }); }
     });
   });
-  $('#np-add').onclick = () => act(async () => { await api('/providers', { method: 'POST', body: { id: $('#np-id').value, name: $('#np-name').value, base_url: $('#np-url').value } }); pageProviders(); });
+  $('#np-open').onclick = () => openModal({ title: 'Új OpenAI-kompatibilis szolgáltató', html: `<div class="row"><label>Azonosító <input id="np-id" placeholder="pl. mistral"></label><label>Név <input id="np-name"></label></div><label>Alap-URL <input id="np-url" size="46" placeholder="https://…/v1"></label><div class="row modal-f"><button id="np-add" class="primary">Hozzáadás</button><button data-close>Mégse</button></div>`,
+    onMount: (box, { close, clean }) => $('#np-add', box).addEventListener('click', () => act(async () => { await api('/providers', { method: 'POST', body: { id: $('#np-id', box).value, name: $('#np-name', box).value, base_url: $('#np-url', box).value } }); clean(); close(); pageProviders(); })) });
 }
 
 async function pageModels() {
@@ -223,17 +251,22 @@ async function pageModels() {
         <span style="margin-left:auto" class="muted">$${+m.price_in.toFixed(4)} be · $${+m.price_out.toFixed(4)} ki / 1M token</span></div>
       ${m.status_detail ? `<div class="muted">${esc(m.status_detail)}</div>` : ''}
       <div class="muted">Kivezetés: ${retireTxt(m)}</div>
-      <details><summary class="muted">Szerkesztés</summary>
-        <div class="row"><label>Címke <input class="lb" value="${esc(m.label || '')}" size="16"></label>
+      <div class="row"><button data-a="edit">Szerkesztés</button></div></div>`).join('') || '<p class="muted">Még nincs felvett modell. Keress fent, és nyomd meg a „Hozzáadás" gombot.</p>'}`;
+  view.querySelectorAll('.mrow').forEach((el) => el.addEventListener('click', (e) => {
+    const a = e.target.dataset?.a; const id = el.dataset.id; if (!a) return;
+    if (a !== 'edit') return;
+    const m = models.find((x) => String(x.id) === id);
+    openModal({ title: `Modell szerkesztése: ${m.model}`, html: `<div class="row"><label>Címke <input class="lb" value="${esc(m.label || '')}" size="16"></label>
           <label>Ár megadása <select class="pm"><option value="auto" ${m.price_mode === 'auto' ? 'selected' : ''}>automatikus</option><option value="manual" ${m.price_mode !== 'auto' ? 'selected' : ''}>kézi</option></select></label>
           <label>Be (USD/1M) <input class="pi" type="number" step="any" value="${m.price_in}"></label><label>Ki (USD/1M) <input class="po" type="number" step="any" value="${m.price_out}"></label></div>
         <div class="muted">Ár forrása: ${esc(SRC_HU[m.price_source] || m.price_source || '–')}${m.price_updated_at ? ' · ' + new Date(m.price_updated_at).toISOString().slice(0, 10) : ''}</div>
-        <div class="row"><button data-a="save" class="primary">Mentés</button>${m.status !== 'ok' ? '<button data-a="reset">Újra engedélyezés</button>' : ''}<button data-a="del" class="danger">Törlés</button></div></details></div>`).join('') || '<p class="muted">Még nincs felvett modell. Keress fent, és nyomd meg a „Hozzáadás" gombot.</p>'}`;
-  view.querySelectorAll('.mrow').forEach((el) => el.addEventListener('click', (e) => {
-    const a = e.target.dataset?.a; const id = el.dataset.id; if (!a) return;
-    if (a === 'save') act(() => api(`/models/${id}`, { method: 'PUT', body: { label: $('.lb', el).value, price_mode: $('.pm', el).value, ...($('.pm', el).value === 'manual' ? { price_in: parseFloat($('.pi', el).value) || 0, price_out: parseFloat($('.po', el).value) || 0 } : {}) } }).then(() => pageModels()));
-    if (a === 'reset') act(async () => { await api(`/models/${id}/reset`, { method: 'POST' }); pageModels(); });
-    if (a === 'del' && confirm('Törlöd a modellt? A feladatok útvonalaiból is kikerül.')) act(async () => { await api(`/models/${id}`, { method: 'DELETE' }); pageModels(); });
+        <div class="row modal-f"><button data-a="save" class="primary">Mentés</button>${m.status !== 'ok' ? '<button data-a="reset">Újra engedélyezés</button>' : ''}<button data-a="del" class="danger">Törlés</button><button data-close>Mégse</button></div>`,
+      onMount: (box, { close, clean }) => box.addEventListener('click', (ev) => {
+        const b = ev.target.dataset?.a; if (!b) return;
+        if (b === 'save') act(() => api(`/models/${id}`, { method: 'PUT', body: { label: $('.lb', box).value, price_mode: $('.pm', box).value, ...($('.pm', box).value === 'manual' ? { price_in: parseFloat($('.pi', box).value) || 0, price_out: parseFloat($('.po', box).value) || 0 } : {}) } }).then(() => { clean(); close(); pageModels(); }));
+        if (b === 'reset') act(async () => { await api(`/models/${id}/reset`, { method: 'POST' }); clean(); close(); pageModels(); });
+        if (b === 'del' && confirm('Törlöd a modellt? A feladatok útvonalaiból is kikerül.')) act(async () => { await api(`/models/${id}`, { method: 'DELETE' }); clean(); close(); pageModels(); });
+      }) });
   }));
   let t, off = 0;
   const rowHtml = (c) => `<tr><td><strong>${esc(c.model)}</strong>${c.display_name ? `<div class="muted">${esc(c.display_name)}</div>` : ''}</td><td><span class="badge">${esc(c.provider_name)}</span></td>
@@ -368,12 +401,11 @@ async function pageRecipes(offset = 0) {
   $('#rf-go').onclick = () => { view.querySelectorAll('[data-f]').forEach((el) => { rcF[el.dataset.f] = el.value.trim(); }); pageRecipes(0); };
   $('#rf-clear').onclick = () => { rcF = {}; pageRecipes(0); };
   $('#pv').onclick = () => pageRecipes(Math.max(0, offset - 50)); $('#nx').onclick = () => pageRecipes(offset + 50);
-  view.insertAdjacentHTML('beforeend', '<div id="rc-detail"></div>');
   view.querySelectorAll('tr[data-id]').forEach((tr) => tr.addEventListener('click', async (e) => {
     if (e.target.dataset?.open) {
       e.preventDefault();
       const d = await api('/recipes/' + e.target.dataset.open).catch((er) => { toast('Hiba: ' + er.message); return null; });
-      if (d) { $('#rc-detail').innerHTML = `<h2>Recept részletei</h2><p class="muted">Modell: ${esc(d.provider_id || '?')}/${esc(d.model || '?')} · nyelv: ${esc(d.language)} · állapot: ${esc(d.status)} · felhasználva: ${d.uses}x. A kérés szabad szövege és a felhasználó azonosítója nincs eltárolva.</p>` + recipeHtml(d.recipe); $('#rc-detail').scrollIntoView({ behavior: 'smooth' }); }
+      if (d) openModal({ title: d.recipe?.title || 'Recept', wide: true, html: `<p class="muted">Modell: ${esc(d.provider_id || '?')}/${esc(d.model || '?')} · nyelv: ${esc(d.language)} · állapot: ${esc(d.status)} · felhasználva: ${d.uses}x. A kérés szabad szövege és a felhasználó azonosítója nincs eltárolva.</p>` + recipeHtml(d.recipe) + '<div class="row modal-f"><button data-close>Bezárás</button></div>' });
       return;
     }
     const s = e.target.dataset?.s; if (!s) return;
@@ -398,15 +430,18 @@ async function pageSettings() {
       <label>Modell-lista és árak frissítése (naponként; alap: 7) <input id="s-sync" type="number" min="1" max="30" value="${esc(s.sync_interval_days || '7')}" style="width:5em"></label></div>
     <button class="primary" id="s-save">Mentés</button></div>
     <h2>Feladatok: promptok és séma</h2>
-    ${tasks.map((t) => `<div class="panel prov" data-task="${esc(t.id)}"><h3>${esc(t.label)} <span class="muted">(${esc(t.id)})</span></h3>
-      <label>Rendszer-prompt<textarea class="sp">${esc(t.system_prompt)}</textarea></label>
-      <label>Kimeneti JSON-séma<textarea class="sc">${esc(t.schema_json || '')}</textarea></label>
-      <div class="row"><label>Max kimeneti token <input class="mo" type="number" value="${t.max_output_tokens}"></label><label>Max bemenet (karakter) <input class="mi" type="number" value="${t.max_input_chars}"></label>
-        <label><input type="checkbox" class="switch cr" ${t.cache_recipes ? 'checked' : ''}> receptek mentése a gyorsítótárba</label><button class="primary" data-a="save">Mentés</button></div></div>`).join('')}`;
+    ${tasks.map((t) => `<div class="panel prov" data-task="${esc(t.id)}"><div class="row" style="margin:0"><strong>${esc(t.label)}</strong><span class="muted">(${esc(t.id)})</span><span class="muted">max ${t.max_output_tokens} kimeneti token</span><button data-a="edit" style="margin-left:auto">Szerkesztés</button></div></div>`).join('')}`;
   $('#s-save').onclick = () => act(async () => { await api('/settings', { method: 'PUT', body: { ai_enabled: $('#s-en').checked ? '1' : '0', open_pro_for_attested: $('#s-open').checked ? '1' : '0', allow_sandbox_receipts: $('#s-sbx').checked ? '1' : '0', allow_dev_attest: $('#s-dev').checked ? '1' : '0', usd_huf: $('#s-fx').value, rate_per_min: $('#s-rate').value, monthly_budget_usd: $('#s-bud').value, retention_days: $('#s-ret').value, retire_warn_days: $('#s-warn').value, sync_interval_days: $('#s-sync').value } }); });
   view.querySelectorAll('[data-task]').forEach((box) => box.addEventListener('click', (e) => {
-    if (e.target.dataset?.a !== 'save') return;
-    act(() => api('/tasks/' + box.dataset.task, { method: 'PUT', body: { system_prompt: $('.sp', box).value, schema_json: $('.sc', box).value || null, max_output_tokens: parseInt($('.mo', box).value, 10), max_input_chars: parseInt($('.mi', box).value, 10), cache_recipes: $('.cr', box).checked } }));
+    if (e.target.dataset?.a !== 'edit') return;
+    const t = tasks.find((x) => x.id === box.dataset.task);
+    openModal({ title: `Feladat: ${t.label}`, wide: true, html: `<label>Rendszer-prompt<textarea class="sp" rows="12">${esc(t.system_prompt)}</textarea></label>
+      <label>Kimeneti JSON-séma<textarea class="sc" rows="8">${esc(t.schema_json || '')}</textarea></label>
+      <div class="row"><label>Max kimeneti token <input class="mo" type="number" value="${t.max_output_tokens}"></label><label>Max bemenet (karakter) <input class="mi" type="number" value="${t.max_input_chars}"></label>
+        <label><input type="checkbox" class="switch cr" ${t.cache_recipes ? 'checked' : ''}> receptek mentése a gyorsítótárba</label></div>
+      <div class="row modal-f"><button class="primary" data-a="save">Mentés</button><button data-close>Mégse</button></div>`,
+    onMount: (mb, { close, clean }) => mb.addEventListener('click', (ev) => { if (ev.target.dataset?.a !== 'save') return;
+      act(async () => { await api('/tasks/' + t.id, { method: 'PUT', body: { system_prompt: $('.sp', mb).value, schema_json: $('.sc', mb).value || null, max_output_tokens: parseInt($('.mo', mb).value, 10), max_input_chars: parseInt($('.mi', mb).value, 10), cache_recipes: $('.cr', mb).checked } }); clean(); close(); pageSettings(); }); }) });
   }));
 }
 
@@ -425,10 +460,7 @@ async function pageCompare() {
   const usable = models.filter((m) => m.status === 'ok');
   view.innerHTML = `<h1>Modell-összehasonlítás</h1>
     <p class="muted">Valódi magyar receptkérésekkel futtatja a kiválasztott modelleket (a Receptgenerálás prompt és séma szerint). Az eredmények mentődnek: elhagyhatod az oldalt, később visszatérhetsz, és a megszakadt futás folytatható. Minden hívás valódi költséget jelent, a plafon elérésekor a futás leáll.</p>
-    <details class="panel" ${runs.length ? '' : 'open'}><summary><strong>Új összehasonlítás indítása</strong></summary>
-      <h3>Modellek</h3>${usable.map((m) => `<label class="opt"><input type="checkbox" class="cm" value="${m.id}"> ${esc(m.provider_name)} / ${esc(m.model)} <span class="muted">· $${m.price_in}/${m.price_out} (be/ki, 1M token)</span></label>`).join('') || '<p class="muted">Nincs felvett modell. Vegyél fel egyet a <a href="#/models">Modellek</a> oldalon.</p>'}
-      <h3>Kérések</h3>${cases.map((c) => `<label class="opt"><input type="checkbox" class="cc" value="${esc(c.id)}" checked> ${esc(c.label)}</label>`).join('')}
-      <div class="row"><label>Költségplafon (USD) <input id="cp-cap" type="number" step="0.1" min="0.01" max="20" value="0.5" style="width:6em"></label><button class="primary" id="cp-new">Indítás</button></div></details>
+    <div class="row"><button id="cp-open" class="primary">Új összehasonlítás indítása</button></div>
     <h2>Futások</h2><div id="cp-runs"></div><div id="cp-view"></div>`;
   let active = null;               // a most éppen ezen az oldalon futó futás
   let lastRows = [], lastRun = '';
@@ -444,7 +476,7 @@ async function pageCompare() {
     const checks = r.checks_json ? JSON.parse(r.checks_json) : [];
     return `<tr><td>${esc(r.provider)}/${esc(r.model)}</td><td>${esc(r.case_id)}</td><td>${r.status === 'pending' ? '<span class="badge warn">vár</span>' : r.status === 'error' ? badge('hiba') + ' ' + esc(r.error || '') : (r.ok ? badge('ok') : badge('figyelem')) + ` ${r.recipes} recept`}</td>
       <td>${r.latency_ms != null ? (r.latency_ms / 1000).toFixed(1) + ' mp' : ''}</td><td>${r.in_tokens != null ? r.in_tokens + ' / ' + r.out_tokens : ''}</td><td>${r.status === 'pending' ? '' : usdTxt(r.cost_micro)}</td>
-      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<details><summary class="muted">válasz (teljes receptek)</summary>${(recipesFromText(r.text) ?? []).map(recipeHtml).join('') || `<pre style="white-space:pre-wrap;max-width:60ch">${esc(r.text)}</pre>`}${recipesFromText(r.text) === null ? '<div class="muted">A válasz csonka vagy nem érvényes JSON, nyers szöveg fent.</div>' : ''}</details>` : ''}</td><td><button class=\"icon-btn\" data-delrow=\"${r.id}\" title=\"Eredmény törlése\" aria-label=\"Eredmény törlése\">${ic('trash-can')}</button></td></tr>`;
+      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<button data-ans="${r.id}">Válasz megnyitása</button>` : ''}</td><td><button class=\"icon-btn\" data-delrow=\"${r.id}\" title=\"Eredmény törlése\" aria-label=\"Eredmény törlése\">${ic('trash-can')}</button></td></tr>`;
   };
   const showRun = async (run_id) => {
     const rows = await api('/compare/runs/' + encodeURIComponent(run_id));
@@ -486,17 +518,26 @@ async function pageCompare() {
     if (o) showRun(o).catch((er) => toast('Hiba: ' + er.message));
     if (g) drive(g);
   });
-  $('#cp-new').onclick = async () => {
-    const model_ids = [...view.querySelectorAll('.cm:checked')].map((x) => +x.value), case_ids = [...view.querySelectorAll('.cc:checked')].map((x) => x.value);
-    if (!model_ids.length || !case_ids.length) return toast('Válassz modellt és kérést');
-    try { const r = await api('/compare/plan', { method: 'POST', body: { model_ids, case_ids, cap_usd: parseFloat($('#cp-cap').value) || 0.5 } }); drive(r.run_id); } catch (e) { toast('Hiba: ' + e.message); }
-  };
+  const newForm = () => `      <h3>Modellek</h3>${usable.map((m) => `<label class="opt"><input type="checkbox" class="cm" value="${m.id}"> ${esc(m.provider_name)} / ${esc(m.model)} <span class="muted">· $${m.price_in}/${m.price_out} (be/ki, 1M token)</span></label>`).join('') || '<p class="muted">Nincs felvett modell. Vegyél fel egyet a <a href="#/models">Modellek</a> oldalon.</p>'}
+      <h3>Kérések</h3>${cases.map((c) => `<label class="opt"><input type="checkbox" class="cc" value="${esc(c.id)}" checked> ${esc(c.label)}</label>`).join('')}
+      <div class="row"><label>Költségplafon (USD) <input id="cp-cap" type="number" step="0.1" min="0.01" max="20" value="0.5" style="width:6em"></label></div>
+      <div class="row modal-f"><button class="primary" id="cp-new">Indítás</button><button data-close>Mégse</button></div>`;
+  $('#cp-open').onclick = () => openModal({ title: 'Új összehasonlítás', wide: true, html: newForm(), onMount: (box, { close, clean }) => {
+    $('#cp-new', box).onclick = async () => {
+      const model_ids = [...box.querySelectorAll('.cm:checked')].map((x) => +x.value), case_ids = [...box.querySelectorAll('.cc:checked')].map((x) => x.value);
+      if (!model_ids.length || !case_ids.length) return toast('Válassz modellt és kérést');
+      try { const r = await api('/compare/plan', { method: 'POST', body: { model_ids, case_ids, cap_usd: parseFloat($('#cp-cap', box).value) || 0.5 } }); clean(); close(); drive(r.run_id); } catch (e) { toast('Hiba: ' + e.message); }
+    };
+  } });
   renderRuns(runs);
   const pend = runs.find((r) => r.pending);
   if (runs.length) await showRun((pend || runs[0]).run_id);
   if (pend) $('#cp-view').insertAdjacentHTML('afterbegin', `<div class="panel" style="border-color:var(--warn)"><strong>Megszakadt futás.</strong> ${pend.pending} kérés még hátra van. <button class="primary" data-go="${esc(pend.run_id)}" id="cp-resume">Folytatás</button></div>`);
   $('#cp-view').addEventListener('click', (e) => {
     if (e.target.id === 'cp-resume') drive(e.target.dataset.go);
+    const ans = e.target.dataset?.ans;
+    if (ans) { const r = lastRows.find((x) => String(x.id) === ans); if (r) { const rs = recipesFromText(r.text);
+      openModal({ title: `Válasz: ${r.provider}/${r.model} · ${r.case_id}`, wide: true, html: ((rs ?? []).map(recipeHtml).join('') || `<pre style="white-space:pre-wrap">${esc(r.text)}</pre>${rs === null ? '<div class="muted">A válasz csonka vagy nem érvényes JSON, nyers szöveg fent.</div>' : ''}`) + '<div class="row modal-f"><button data-close>Bezárás</button></div>' }); } }
     const dr = e.target.dataset?.delrow;
     if (dr) {
       if (!confirm('Végleg törlöd ezt az eredményt? Ez nem vonható vissza.')) return;
