@@ -133,7 +133,7 @@ export function checkOutput(taskId: string, data: any): GuardResult {
     const reply = clip(data.reply, MAX_REPLY);
     if (looksLikeCode(String(data.reply ?? ''))) return { ok: false };
     const recipes = (Array.isArray(data.recipes) ? data.recipes : []).map(cleanRecipe).filter(Boolean);
-    const actions = (Array.isArray(data.menu_actions) ? data.menu_actions : []).slice(0, 40).map((a: any) => ({
+    const actions = (Array.isArray(data.menu_actions) ? data.menu_actions : []).slice(0, 80).map((a: any) => ({
       action: ['add', 'replace', 'remove'].includes(a?.action) ? a.action : null, day: clip(a?.day, 12), meal: clip(a?.meal, 12), course: clip(a?.course, 12),
       own_id: clip(a?.own_id, 40) || undefined, new_ref: clip(a?.new_ref, 12) || undefined,
     })).filter((a: any) => a.action && a.day && a.meal);

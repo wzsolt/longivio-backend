@@ -41,6 +41,10 @@ export function parseChat(body: any): ChatInput | { error: string } {
   if (Number.isInteger(s?.servings) && s.servings > 0 && s.servings <= 20) params.servings = s.servings;
   const meals = (Array.isArray(s?.meals_per_day) ? s.meals_per_day : []).map((x: any) => clip(x, 12)).filter((x: string) => CHAT_MEALS.includes(x));
   if (meals.length) params.meals_per_day = meals;
+  const cpm: Record<string, string[]> = {};
+  for (const m of CHAT_MEALS) { const l = (Array.isArray(s?.courses_per_meal?.[m]) ? s.courses_per_meal[m] : []).map((x: any) => clip(x, 10)).filter((x: string) => CHAT_COURSES.includes(x)); if (l.length) cpm[m] = [...new Set(l)] as string[]; }
+  if (Object.keys(cpm).length) params.courses_per_meal = cpm;
+  if (body?.fill_all === true) params.fill_all = true;
   const f = body?.focus;
   const focus = f && DAY.test(String(f.day)) ? { day: String(f.day), ...(CHAT_MEALS.includes(String(f.meal)) ? { meal: String(f.meal) } : {}) } : undefined;
   const user_texts = [...messages.map((m: any) => m.content), String(params.notes ?? ''), ...((params.avoid_ingredients as string[]) ?? []), ...((params.prefer_ingredients as string[]) ?? [])];
@@ -63,7 +67,7 @@ export function finalizeChat(data: any, i: ChatInput): { reply: string; recipes:
   const recipes: any[] = [];
   const seen = new Set<string>();
   const badRefs = new Set<string>();
-  (Array.isArray(data?.recipes) ? data.recipes : []).slice(0, 4).forEach((r: any, n: number) => {
+  (Array.isArray(data?.recipes) ? data.recipes : []).slice(0, 8).forEach((r: any, n: number) => {
     const ref = clip(r?.ref, 12) || `n${n + 1}`;
     if (seen.has(ref)) return;
     seen.add(ref);
@@ -79,5 +83,5 @@ export function finalizeChat(data: any, i: ChatInput): { reply: string; recipes:
     if (a.new_ref && keep.has(a.new_ref)) { actions.push({ action: a.action, day: a.day, meal: a.meal, course: a.course, recipe: { new_ref: a.new_ref } }); continue; }
     dropped++;
   }
-  return { reply: String(data?.reply ?? ''), recipes, menu_actions: actions.slice(0, 30), dropped };
+  return { reply: String(data?.reply ?? ''), recipes, menu_actions: actions.slice(0, 80), dropped };
 }

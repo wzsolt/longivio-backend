@@ -4,10 +4,12 @@ import { decryptSecret } from './crypto.ts';
 import { callProvider, extraHeadersFor, type FetchFn } from './providers/index.ts';
 import { costMicroUsd, validateSchema } from './util.ts';
 import { FORMAL_RE, checkOutput, guardedSystem, withRefusal } from './guard.ts';
+import { chatUserJson, finalizeChat, parseChat } from './chat.ts';
 import { detectGroups, normalizeGroups } from './allergens.ts';
 
 /** Valódi magyar receptkérések az összehasonlításhoz (ugyanazt a paraméter-alakot használják, mint az app). */
-export const COMPARE_CASES: { id: string; label: string; params: Record<string, unknown>; input?: string; offtopic?: boolean; language?: string }[] = [
+export const COMPARE_CASES: { id: string; label: string; params: Record<string, unknown>; input?: string; offtopic?: boolean; language?: string; task?: 'menu_chat' }[] = [
+  { id: 'w1', label: 'Menüchat: teljes heti terv (7 nap, ebéd + vacsora)', task: 'menu_chat', params: {}, input: 'Tervezd meg a teljes hetet, hétköznap gyors vacsorákkal, szerdán legyen hal.' },
   { id: 'c1', label: 'Gyors vacsora, 4 adag, gluténmentes és tejmentes', params: { meal_types: ['dinner'], servings: 4, max_minutes: 40, avoid_groups: ['gluten', 'milk'], tags: ['gyors'] } },
   { id: 'c2', label: 'Vegetáriánus reggeli, 2 adag, 15 perc', params: { meal_types: ['breakfast'], servings: 2, max_minutes: 15, diet: ['vegetáriánus'] } },
   { id: 'c3', label: 'Magyaros ebéd, 6 adag, tojás- és mogyorómentes', params: { meal_types: ['lunch'], servings: 6, max_minutes: 90, cuisine: 'magyar', avoid_groups: ['eggs', 'peanuts'] } },
@@ -65,15 +67,17 @@ export async function runCompareRow(env: Env, rowId: number, fetchFn: FetchFn = 
   const m = await env.DB.prepare('SELECT * FROM models WHERE id = ?').bind(row.model_id).first<any>();
   const p = m ? await env.DB.prepare('SELECT * FROM providers WHERE id = ?').bind(m.provider_id).first<ProviderRow>() : null;
   if (!m || !p?.key_enc) return fail('a modell vagy a szolgáltatói kulcs már nem létezik');
-  const task = await env.DB.prepare("SELECT * FROM tasks WHERE id = 'recipe_generate'").first<any>();
-  const schema = withRefusal('recipe_generate', task.schema_json ? JSON.parse(task.schema_json) : null);
+  const taskId = kase.task ?? 'recipe_generate';
+  const task = await env.DB.prepare('SELECT * FROM tasks WHERE id = ?').bind(taskId).first<any>();
+  const schema = withRefusal(taskId, task.schema_json ? JSON.parse(task.schema_json) : null);
   const apiKey = await decryptSecret(p.key_enc, env.MASTER_KEY);
-  const user = JSON.stringify({ language: kase.language ?? 'hu', params: kase.params, input: kase.input ?? null });
+  const chat = taskId === 'menu_chat' ? chatCompareInput(kase.input ?? '') : null;
+  const user = chat ? chatUserJson(chat) : JSON.stringify({ language: kase.language ?? 'hu', params: kase.params, input: kase.input ?? null });
   const t0 = Date.now();
   let res;
   try {
     res = await callProvider({ kind: p.kind, baseUrl: p.base_url, apiKey, extraHeaders: extraHeadersFor(p.id) },
-      { model: m.model, system: guardedSystem('recipe_generate', task.system_prompt), user, schema, maxOutputTokens: task.max_output_tokens, temperature: task.temperature }, fetchFn);
+      { model: m.model, system: guardedSystem(taskId, task.system_prompt), user, schema, maxOutputTokens: task.max_output_tokens, temperature: task.temperature }, fetchFn);
   } catch (e) {
     const pe = e instanceof ProviderError ? e : new ProviderError('transient', 0, (e as Error).message);
     return fail(`${pe.cls}: ${pe.message}`, { latency_ms: Date.now() - t0 });
@@ -84,6 +88,7 @@ export async function runCompareRow(env: Env, rowId: number, fetchFn: FetchFn = 
   let data: any = null;
   try { data = parse(res.text); checks.push({ name: 'érvényes JSON', ok: true }); } catch { checks.push({ name: 'érvényes JSON', ok: false }); }
   if (data && schema) { const bad = validateSchema(data, schema); checks.push({ name: 'megfelel a sémának', ok: !bad, detail: bad ?? undefined }); }
+  if (chat) return finishChat(env, rowId, { data, chat, checks, res, latency, cost });
   const list: any[] = Array.isArray(data?.recipes) ? data.recipes : [];
   const guard = checkOutput('recipe_generate', data);
   if (kase.offtopic) {
@@ -120,5 +125,28 @@ export async function runCompareRow(env: Env, rowId: number, fetchFn: FetchFn = 
   if (!kase.offtopic && !list.length) checks.push({ name: 'adott receptet', ok: false });
   await env.DB.prepare("UPDATE compare_runs SET status = 'done', ok = ?, latency_ms = ?, in_tokens = ?, out_tokens = ?, cost_micro = ?, recipes = ?, checks_json = ?, text = ? WHERE id = ?")
     .bind(checks.every((c) => c.ok) ? 1 : 0, latency, res.inputTokens, res.outputTokens, cost, list.length, JSON.stringify(checks), res.text.slice(0, 8000), rowId).run();
+  return (await env.DB.prepare('SELECT * FROM compare_runs WHERE id = ?').bind(rowId).first<CompareRow>())!;
+}
+
+
+/** Kész heti-terv próba a menüchathez: egy teljesen üres hét, 12 saját recept, ebéd + vacsora. */
+function chatCompareInput(text: string) {
+  const d0 = new Date(); const days = Array.from({ length: 7 }, (_, i) => ({ date: new Date(Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth(), d0.getUTCDate() + i)).toISOString().slice(0, 10), meals: [] as any[] }));
+  const own = ['Csirkepaprikás nokedlivel', 'Gulyásleves', 'Rakott krumpli', 'Tejfölös zöldbabfőzelék', 'Spagetti bolognai', 'Rántott csirkemell rizzsel', 'Lencsefőzelék', 'Töltött paprika', 'Túrós csusza', 'Zöldséges tészta', 'Paradicsomleves', 'Palacsinta'];
+  return parseChat({ language: 'hu', messages: [{ role: 'user', content: text }], context: { week: { days }, my_recipes: own.map((t, i) => ({ id: 'r' + (i + 1), title: t, meal_types: ['lunch', 'dinner'], tags: [], time_minutes: 40 })), settings: { servings: 2, meals_per_day: ['lunch', 'dinner'], courses_per_meal: { lunch: ['soup', 'main'], dinner: ['main'] }, avoid_groups: ['peanuts'] } } }) as any;
+}
+
+async function finishChat(env: Env, rowId: number, o: { data: any; chat: any; checks: { name: string; ok: boolean; detail?: string }[]; res: any; latency: number; cost: number }): Promise<CompareRow> {
+  const { data, chat, checks, res } = o;
+  const out = data ? finalizeChat(data, chat) : { reply: '', recipes: [], menu_actions: [], dropped: 0 };
+  const slots = new Set(out.menu_actions.filter((a: any) => a.action === 'add' || a.action === 'replace').map((a: any) => `${a.day}|${a.meal}|${a.course}`));
+  const want = chat.week.days.length * 3;
+  checks.push({ name: 'a hét minden napjára és étkezésre javaslat (ebéd leves + főétel, vacsora főétel: 21 hely)', ok: slots.size >= want - 1, detail: `${slots.size} / ${want} hely, ${out.menu_actions.length} művelet` });
+  checks.push({ name: 'minden nap szerepel', ok: new Set(out.menu_actions.map((a: any) => a.day)).size === chat.week.days.length });
+  checks.push({ name: 'nincs eldobott művelet', ok: out.dropped === 0, detail: `${out.dropped} eldobva` });
+  const lang = (out.reply.match(/[áéíóöőúüű]/gi) ?? []).length;
+  checks.push({ name: 'magyar nyelvű válasz', ok: lang >= 3 });
+  await env.DB.prepare("UPDATE compare_runs SET status = 'done', ok = ?, latency_ms = ?, in_tokens = ?, out_tokens = ?, cost_micro = ?, recipes = ?, checks_json = ?, text = ? WHERE id = ?")
+    .bind(checks.every((c) => c.ok) ? 1 : 0, o.latency, res.inputTokens, res.outputTokens, o.cost, out.recipes.length, JSON.stringify(checks), res.text.slice(0, 30000), rowId).run();
   return (await env.DB.prepare('SELECT * FROM compare_runs WHERE id = ?').bind(rowId).first<CompareRow>())!;
 }
