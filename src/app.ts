@@ -23,6 +23,15 @@ export async function handleApp(req: Request, env: Env, url: URL, ctx: Execution
 
 const OFF_TOPIC_FREE_PER_DAY = 5;
 
+/** Melyik szöveg váltotta ki a témakorlát-szűrőt (az app ebből tudja, mit jelezzen). Ha nem különíthető el, nincs mező. */
+function offTopicField(parts: Record<string, unknown>): { field?: string } {
+  for (const [k, v] of Object.entries(parts)) {
+    const t = Array.isArray(v) ? v.join(' ') : typeof v === 'string' ? v : '';
+    if (t && !precheckInput(t)) return { field: k };
+  }
+  return {};
+}
+
 /** A hátralévő keret a válaszban (az app ebből frissíti a kijelzőt). */
 function remainingOf(a: { limit: number; used: number; credits: number }, ms: number) {
   return { weekly_limit: a.limit, weekly_used: a.used, weekly_left: Math.max(a.limit - a.used, 0), credits: a.credits, resets_at: nextWeekStart(ms) };
@@ -60,7 +69,8 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
   if (user.length > task.max_input_chars) return errorJson(413, 'too_large', 'a kérés túl nagy');
   if (!precheckInput(user)) {
     const al = await getAllowance(env, id.principalId, id.planId, taskId, Date.now());   // nem vonunk le semmit, a modell sem fut
-    return json({ error: { code: 'off_topic', message: offTopicMessage(language) }, remaining: remainingOf(al, Date.now()) }, 422);
+    const f = offTopicField({ input: free, notes: params.notes, avoid_ingredients: params.avoid_ingredients, prefer_ingredients: params.prefer_ingredients });
+    return json({ error: { code: 'off_topic', message: offTopicMessage(language), ...f }, remaining: remainingOf(al, Date.now()) }, 422);
   }
 
   const budget = parseFloat(await getSetting(env, 'monthly_budget_usd', '0'));
@@ -166,7 +176,8 @@ async function runRefine(req: Request, env: Env, bodyBytes: Uint8Array, fetchFn?
   const ms = Date.now();
   if (checkText && !precheckInput(checkText)) {
     const al = await getAllowance(env, id.principalId, id.planId, 'recipe_generate', ms);
-    return json({ error: { code: 'off_topic', message: offTopicMessage(language) }, remaining: remainingOf(al, ms) }, 422);
+    const f = offTopicField({ input: userText, notes: params.notes, swap: kinds[0] === 'swap' ? checkText : '' });
+    return json({ error: { code: 'off_topic', message: offTopicMessage(language), ...f }, remaining: remainingOf(al, ms) }, 422);
   }
   const budget = parseFloat(await getSetting(env, 'monthly_budget_usd', '0'));
   if (budget > 0) {

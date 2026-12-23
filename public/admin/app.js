@@ -365,8 +365,9 @@ async function pageSettings() {
 
 async function pageAudit() {
   const [al, au] = await Promise.all([api('/alerts'), api('/audit')]);
-  view.innerHTML = `<h1>Riasztások és napló</h1><h2>Riasztások</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Típus</th><th>Részlet</th><th>Értesítve</th></tr>
-    ${al.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.kind)}</td><td>${esc(a.detail)}</td><td>${a.notified ? 'igen' : 'nem'}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nincs riasztás.</td></tr>'}</table></div>
+  setTimeout(() => view.querySelectorAll('[data-del-alert]').forEach((b) => b.addEventListener('click', () => act(async () => { await api('/alerts/' + b.dataset.delAlert, { method: 'DELETE' }); pageAudit(); }, 'Eltüntetve'))), 0);
+  view.innerHTML = `<h1>Riasztások és napló</h1><h2>Riasztások</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Típus</th><th>Részlet</th><th>Értesítve</th><th></th></tr>
+    ${al.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.kind)}</td><td>${esc(a.detail)}</td><td>${a.notified ? 'igen' : 'nem'}</td><td><button class="icon-btn" data-del-alert="${a.id}" title="Riasztás eltüntetése" aria-label="Riasztás eltüntetése"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/></svg></button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nincs riasztás.</td></tr>'}</table></div>
     <h2>Admin-műveletek</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Ki</th><th>Mit</th><th>Részlet</th></tr>
     ${au.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td class="muted">${esc(a.detail || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Még nincs művelet.</td></tr>'}</table></div>`;
 }

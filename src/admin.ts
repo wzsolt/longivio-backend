@@ -302,11 +302,16 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
     if (path === '/badges' && method === 'GET') {   // a bal oldali menü piros jelvényei
       const seen = parseInt(await getSetting(env, 'alerts_seen_ts', '0'), 10) || 0;
       const rn = await db.prepare("SELECT COUNT(*) AS n FROM recipes WHERE status = 'new'").first<{ n: number }>();
-      const an = await db.prepare('SELECT COUNT(*) AS n FROM alerts WHERE ts > ?').bind(seen).first<{ n: number }>();
+      const an = await db.prepare('SELECT COUNT(*) AS n FROM alerts WHERE dismissed = 0 AND ts > ?').bind(seen).first<{ n: number }>();
       return json({ recipes: rn?.n ?? 0, alerts: an?.n ?? 0 });
     }
     if (path === '/alerts/seen' && method === 'POST') { await setSetting(env, 'alerts_seen_ts', String(Date.now())); return json({ ok: true }); }
-    if (path === '/alerts' && method === 'GET') return json((await db.prepare('SELECT * FROM alerts ORDER BY id DESC LIMIT 100').all()).results);
+    if (path === '/alerts' && method === 'GET') return json((await db.prepare('SELECT * FROM alerts WHERE dismissed = 0 ORDER BY id DESC LIMIT 100').all()).results);
+    if (seg[0] === 'alerts' && seg[1] && seg[1] !== 'seen' && method === 'DELETE') {   // kuka: elrejtés (az azonos riasztás 30 napig nem jön vissza)
+      await db.prepare('UPDATE alerts SET dismissed = 1 WHERE id = ?').bind(parseInt(seg[1], 10)).run();
+      return json({ ok: true });
+    }
+    if (path === '/alerts' && method === 'DELETE') { await db.prepare('UPDATE alerts SET dismissed = 1 WHERE dismissed = 0').run(); await audit(env, who, 'alerts.dismiss_all'); return json({ ok: true }); }
     if (path === '/audit' && method === 'GET') return json((await db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 200').all()).results);
   } catch (e) {
     return errorJson(500, 'admin_error', (e as Error).message);

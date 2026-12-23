@@ -135,3 +135,6 @@ hr{border:0;border-top:1px solid var(--line)}
 /* piros jelvény a menüben */
 nav a .count{float:right;min-width:20px;padding:1px 7px;border-radius:99px;background:#e5484d;color:#fff;font-size:12px;font-weight:650;line-height:18px;text-align:center}
 nav a .count[hidden]{display:none}
+
+.icon-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;background:transparent;border:1px solid transparent;color:var(--muted);border-radius:var(--r-sm);cursor:pointer}
+.icon-btn:hover{background:var(--bad-soft);color:var(--bad)}

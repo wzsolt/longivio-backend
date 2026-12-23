@@ -187,7 +187,7 @@ export async function syncCatalog(env: Env, fetchFn: FetchFn = fetch, nowMs = Da
 
   // tartalék-ellenőrzés: minden feladatnak legyen legalább két egészséges, nem hamarosan kivezetett modellje
   for (const w of await routeRisks(env, nowMs)) {
-    const dup = await env.DB.prepare("SELECT 1 FROM alerts WHERE kind = ? AND detail = ? AND ts > ?").bind(w.kind, w.message, nowMs - 7 * DAY).first();
+    const dup = await env.DB.prepare("SELECT 1 FROM alerts WHERE kind = ? AND detail = ? AND (ts > ? OR (dismissed = 1 AND ts > ?))").bind(w.kind, w.message, nowMs - 7 * DAY, nowMs - 30 * DAY).first();
     if (!dup) await raiseAlert(env, w.kind, w.message);
     res.warnings.push(w.message);
   }
@@ -232,7 +232,7 @@ export async function dailyRetireCheck(env: Env, nowMs = Date.now()): Promise<st
     await warnRetiring(env, m, label, m.retires_at, m.retire_source, nowMs, warnDays, warnings);
   }
   for (const w of await routeRisks(env, nowMs)) {
-    const dup = await env.DB.prepare('SELECT 1 FROM alerts WHERE kind = ? AND detail = ? AND ts > ?').bind(w.kind, w.message, nowMs - 7 * DAY).first();
+    const dup = await env.DB.prepare('SELECT 1 FROM alerts WHERE kind = ? AND detail = ? AND (ts > ? OR (dismissed = 1 AND ts > ?))').bind(w.kind, w.message, nowMs - 7 * DAY, nowMs - 30 * DAY).first();
     if (!dup) await raiseAlert(env, w.kind, w.message);
     warnings.push(w.message);
   }
