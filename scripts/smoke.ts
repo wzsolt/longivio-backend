@@ -135,7 +135,7 @@ try {
   await A('/settings', 'PUT', { sync_interval_days: '7' });
 
   // 8d) modell-összehasonlítás: terv, soronkénti futtatás, tartós eredmény, plafon
-  assert.equal((await A('/compare/cases')).j.length, 9);
+  assert.equal((await A('/compare/cases')).j.length, 12);
   const plan = (await A('/compare/plan', 'POST', { model_ids: [okm.id], case_ids: ['c1', 'c2'], cap_usd: 1 })).j; assert.equal(plan.rows, 2);
   assert.equal((await A('/compare/plan', 'POST', { model_ids: [], case_ids: ['c1'] })).status, 400);
   let rows = (await A('/compare/runs/' + plan.run_id)).j; assert.equal(rows.filter((r: any) => r.status === 'pending').length, 2);

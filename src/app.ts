@@ -3,7 +3,7 @@ import { authenticateApp } from './auth.ts';
 import { issueChallenge, registerDevice } from './identity.ts';
 import { getAllowance, recentRequestCount, release, reserve } from './quota.ts';
 import { executeTask } from './router.ts';
-import { OFF_TOPIC_MESSAGE, precheckInput } from './guard.ts';
+import { offTopicMessage, precheckInput } from './guard.ts';
 import { cacheRecipes, sanitizeParams } from './recipes.ts';
 import { getSetting } from './settings.ts';
 import { errorJson, json, nextWeekStart, weekKey } from './util.ts';
@@ -50,7 +50,7 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
   const params = taskId === 'recipe_generate' ? sanitizeParams(body?.params) : (body?.params ?? {});
   const user = JSON.stringify({ language, params, input: free });
   if (user.length > task.max_input_chars) return errorJson(413, 'too_large', 'a kérés túl nagy');
-  if (!precheckInput(user)) return json({ error: { code: 'off_topic', message: OFF_TOPIC_MESSAGE } }, 422);
+  if (!precheckInput(user)) return json({ error: { code: 'off_topic', message: offTopicMessage(language) } }, 422);
 
   const budget = parseFloat(await getSetting(env, 'monthly_budget_usd', '0'));
   if (budget > 0) {
@@ -75,7 +75,7 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
   const requestId = crypto.randomUUID();
   const res = await executeTask(env, { task, user, requestId, principalId: id.principalId, planId: id.planId, fetchFn });
   if (!res.ok && res.code === 'off_topic') {
-    return json({ error: { code: 'off_topic', message: OFF_TOPIC_MESSAGE }, request_id: requestId }, 422);   // a keretet ilyenkor is levonjuk: a modell dolgozott
+    return json({ error: { code: 'off_topic', message: offTopicMessage(language) }, request_id: requestId }, 422);   // a keretet ilyenkor is levonjuk: a modell dolgozott
   }
   if (!res.ok) {
     await release(env, id.principalId, taskId, ms, reservation);
