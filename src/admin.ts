@@ -8,8 +8,9 @@ import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts'
 import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
 import { errorJson, json } from './util.ts';
+import { b64decode, checkImageInput, estimateCostMicro, imageSettings, imageUsageToday, parseImageInput, recipeImage } from './images.ts';
 
-const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'sync_interval_days', 'litellm_url', 'open_pro_for_attested', 'allow_sandbox_receipts', 'allow_dev_attest', 'chat_messages_per_conversation'];
+const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'sync_interval_days', 'litellm_url', 'open_pro_for_attested', 'allow_sandbox_receipts', 'allow_dev_attest', 'chat_messages_per_conversation', 'recipe_image_enabled', 'image_model', 'image_width', 'image_height', 'image_daily_max', 'image_daily_usd', 'image_store_max'];
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 
 export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: FetchFn): Promise<Response> {
@@ -174,6 +175,37 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       if (method === 'DELETE' && seg.length === 2) {
         await db.batch([db.prepare('DELETE FROM routes WHERE model_id = ?').bind(id), db.prepare('DELETE FROM models WHERE id = ?').bind(id)]);
         await audit(env, who, 'model.delete', { id });
+        return json({ ok: true });
+      }
+    }
+
+    // --- Receptképek (AI-kép): állapot, próbaképek, közös képek ---
+    if (seg[0] === 'images') {
+      if (seg.length === 1 && method === 'GET') {
+        const cfg = await imageSettings(env); const use = await imageUsageToday(env);
+        const list = (await db.prepare('SELECT fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro FROM recipe_images ORDER BY created_at DESC LIMIT 200').all()).results;
+        const tot = await db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS b FROM recipe_images').first<{ n: number; b: number }>();
+        return json({ settings: cfg, today: { count: use.count, cost_usd: use.costMicro / 1e6 }, est_cost_usd: estimateCostMicro(cfg.width, cfg.height) / 1e6,
+          ai_binding: !!env.AI || env.IMAGE_MOCK === '1', stored: { count: tot?.n ?? 0, bytes: tot?.b ?? 0 }, images: list });
+      }
+      if (seg.length === 1 && method === 'POST') {   // próbakép: a funkció-kapcsolótól függetlenül, a napi korláton belül
+        const inp = parseImageInput({ title: body.title, ingredients: String(body.ingredients ?? '').split(',').map((x: string) => x.trim()) });
+        if (!inp) return errorJson(400, 'bad_request', 'cím és legalább egy hozzávaló kell (vesszővel elválasztva)');
+        if (!checkImageInput(inp)) return errorJson(422, 'off_topic', 'a szöveg a témakorlát szűrőjén fennakadt');
+        const r = await recipeImage(env, inp, { principalId: null, planId: null, requestId: crypto.randomUUID(), sample: true });
+        await audit(env, who, 'image.sample', { title: inp.title, ok: r.ok });
+        if (!r.ok) return errorJson(502, r.code, 'a próbakép nem készült el' + ('detail' in r && r.detail ? ': ' + r.detail : ''));
+        return json({ ok: true });
+      }
+      const fp = decodeURIComponent(seg[1] ?? '');
+      if (seg[2] === 'data' && method === 'GET') {
+        const row = await db.prepare('SELECT mime, data_b64 FROM recipe_images WHERE fingerprint = ?').bind(fp).first<{ mime: string; data_b64: string }>();
+        if (!row) return errorJson(404, 'not_found', 'nincs ilyen kép');
+        return new Response(b64decode(row.data_b64), { headers: { 'content-type': row.mime, 'cache-control': 'private, max-age=3600' } });
+      }
+      if (seg.length === 2 && method === 'DELETE') {
+        await db.prepare('DELETE FROM recipe_images WHERE fingerprint = ?').bind(fp).run();
+        await audit(env, who, 'image.delete', { fp: fp.slice(0, 12) });
         return json({ ok: true });
       }
     }

@@ -249,7 +249,7 @@ export async function routeRisks(env: Env, nowMs = Date.now()): Promise<Risk[]> 
   const rows = (await env.DB.prepare(
     `SELECT t.id AS task_id, t.label, m.id AS model_id, m.model, m.status, m.retires_at, p.id AS provider_id, p.enabled, p.status AS pstatus, p.key_enc IS NOT NULL AS has_key
        FROM tasks t LEFT JOIN routes r ON r.task_id = t.id LEFT JOIN models m ON m.id = r.model_id LEFT JOIN providers p ON p.id = m.provider_id
-      WHERE t.id IN (SELECT task_id FROM limits WHERE per_week > 0) ORDER BY t.id, r.position`,
+      WHERE t.id != 'recipe_image' AND t.id IN (SELECT task_id FROM limits WHERE per_week > 0) ORDER BY t.id, r.position`,
   ).all<any>()).results;
   const byTask = new Map<string, any[]>();
   for (const r of rows) { if (!byTask.has(r.task_id)) byTask.set(r.task_id, []); if (r.model_id) byTask.get(r.task_id)!.push(r); }

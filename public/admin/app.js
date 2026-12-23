@@ -69,7 +69,7 @@ const BTN_ICONS = [[/Kulcs törlése|Töröl|Törlés/, 'trash-can'], [/Hiba tö
   [/frissít|Frissít|Betölt/, 'arrows-rotate'], [/Hozzáadás|Felvesz|Új /, 'plus'], [/Teszt|Kapcsolat/, 'plug'], [/Bekapcsol|Kikapcsol/, 'power-off'], [/Jóváhagy/, 'check'],
   [/Elrejt/, 'eye-slash'], [/Folytatás|Indít|Futtat/, 'play'], [/Megnyitás/, 'folder-open'], [/Exportálás \(CSV/, 'file-csv'], [/Exportálás/, 'file-export'], [/Kijelentkezés/, 'right-from-bracket'],
   [/Szűrés|Keres/, 'magnifying-glass'], [/Újabbak/, 'arrow-left'], [/Régebbiek|Továbbiak/, 'arrow-right']];
-const NAV_ICONS = { '#/': 'gauge-high', '#/providers': 'key', '#/models': 'microchip', '#/tasks': 'list-check', '#/compare': 'scale-balanced', '#/limits': 'sliders', '#/usage': 'list', '#/recipes': 'utensils', '#/settings': 'gear', '#/audit': 'bell' };
+const NAV_ICONS = { '#/': 'gauge-high', '#/providers': 'key', '#/models': 'microchip', '#/tasks': 'list-check', '#/compare': 'scale-balanced', '#/limits': 'sliders', '#/usage': 'list', '#/recipes': 'utensils', '#/images': 'image', '#/settings': 'gear', '#/audit': 'bell' };
 function decorate() {
   document.querySelectorAll('button:not([data-ic]):not(.chip):not(.icon-btn), nav a:not([data-ic]), .menu a:not([data-ic])').forEach((el) => {
     el.dataset.ic = '1';
@@ -208,7 +208,7 @@ async function pageOverview(days = 30) {
 
 async function pageProviders() {
   const list = await api('/providers');
-  const provBadge = (p) => (!p.has_key ? '<span class="badge warn">nincs kulcs</span>' : stBadge(p.status));
+  const provBadge = (p) => (!p.has_key ? '<span class="badge bad">nincs kulcs</span>' : stBadge(p.status));
   view.innerHTML = `<h1>Szolgáltatók és API-kulcsok</h1>
     <p class="muted">A kulcsot csak beírni lehet, visszaolvasni nem: titkosítva tárolódik, itt az utolsó 4 karaktere látszik.</p>
     <div class="panel scroll"><table><tr><th>Szolgáltató</th><th>Állapot</th><th>API-kulcs</th><th>Alap-URL</th><th class="act">Műveletek</th></tr>
@@ -263,7 +263,7 @@ async function pageModels() {
     <h2>Felvett modellek (${models.length})</h2>
     <div class="panel scroll"><table><tr><th>Modell</th><th>Szolgáltató</th><th>Állapot</th><th class="n">Ár (be / ki, USD/1M)</th><th>Kivezetés</th><th class="act">Műveletek</th></tr>
     ${models.map((m) => `<tr class="mrow" data-id="${m.id}"><td><strong>${esc(m.model)}</strong>${m.label ? `<div class="muted">${esc(m.label)}</div>` : ''}</td><td><span class="badge">${esc(m.provider_name)}</span></td>
-      <td>${stBadge(m.status)}${m.lifecycle === 'deprecated' ? ' <span class="badge warn">kivezetés alatt</span>' : ''}${m.status_detail ? `<div class="muted">${esc(m.status_detail)}</div>` : ''}</td>
+      <td>${stBadge(m.status)}${m.lifecycle === 'deprecated' ? ' <span class="badge bad">kivezetés alatt</span>' : ''}${m.status_detail ? `<div class="muted">${esc(m.status_detail)}</div>` : ''}</td>
       <td class="n">$${+m.price_in.toFixed(4)} / $${+m.price_out.toFixed(4)}</td><td class="muted">${retireTxt(m)}</td><td class="act">${ib('edit', 'data-a="edit"')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Még nincs felvett modell. Keress fent, és nyomd meg a „Hozzáadás" gombot.</td></tr>'}</table></div>`;
   view.querySelectorAll('.mrow').forEach((el) => el.addEventListener('click', (e) => {
     const a = e.target.dataset?.a; const id = el.dataset.id; if (!a) return;
@@ -330,8 +330,8 @@ async function pageTasks() {
       const ok = list.filter((m) => m && m.status === 'ok');
       st.innerHTML = !list.length ? '<span class="badge bad">Nem fut: válassz modellt</span>'
         : !ok.length ? '<span class="badge bad">Nem fut: egyik kiválasztott modell sem elérhető</span>'
-        : ok.length < 2 ? '<span class="badge warn">Fut, de nincs tartalék: kiesés esetén leáll</span>'
-        : (new Set(ok.map((m) => m.provider_id)).size < 2 ? '<span class="badge warn">Fut, tartalékkal, de ugyanattól a szolgáltatótól</span>' : '<span class="badge ok">Fut, tartalékkal</span>');
+        : ok.length < 2 ? '<span class="badge bad">Fut, de nincs tartalék: kiesés esetén leáll</span>'
+        : (new Set(ok.map((m) => m.provider_id)).size < 2 ? '<span class="badge bad">Fut, tartalékkal, de ugyanattól a szolgáltatótól</span>' : '<span class="badge ok">Fut, tartalékkal</span>');
     };
     status();
     box.addEventListener('change', () => { status(); act(() => api(`/tasks/${box.dataset.task}/routes`, { method: 'PUT', body: { model_ids: ids() } }), 'Elmentve'); });
@@ -466,6 +466,31 @@ async function pageSettings() {
   }));
 }
 
+async function pageImages() {
+  const d = await api('/images'); const c = d.settings;
+  const kb = (b) => (b / 1024).toFixed(0) + ' KB';
+  view.innerHTML = `<h1>Receptképek (AI)</h1>
+    <p class="muted">AI-kép a mentett receptekhez, az app gombnyomásra kéri. A közös gyorsítótárbeli recept képe egyszer készül és közös; a felhasználó saját vagy importált receptjének képe nem marad a szerveren. Kikapcsolt állapotban az app el sem mutatja a gombot.</p>
+    <div class="panel"><div class="row"><label><input type="checkbox" class="switch" id="im-en" ${c.enabled ? 'checked' : ''}> Receptkép funkció bekapcsolva</label>
+      ${d.ai_binding ? '' : '<span class="badge bad">nincs Workers AI kötés</span>'}</div>
+      <div class="row"><label>Képmodell (Workers AI) <input id="im-model" size="42" value="${esc(c.model)}"></label>
+        <label>Szélesség <input id="im-w" type="number" style="width:6em" value="${c.width}"></label><label>Magasság <input id="im-h" type="number" style="width:6em" value="${c.height}"></label></div>
+      <div class="row"><label>Napi képkorlát (db, egész szerver) <input id="im-max" type="number" style="width:7em" value="${c.dailyMax}"></label>
+        <label>Napi költségkorlát (USD) <input id="im-usd" type="number" step="any" style="width:7em" value="${c.dailyUsd}"></label>
+        <label>Közös képek tárolása (legfeljebb db) <input id="im-store" type="number" style="width:7em" value="${c.storeMax}"></label></div>
+      <p class="muted">Ma: ${d.today.count} kép, becsült költség ${d.today.cost_usd.toFixed(4)} USD (a napi korlát UTC-éjfélkor nullázódik, mint a Cloudflare napi ingyenes kerete). Becsült ár / kép: ${d.est_cost_usd.toFixed(5)} USD (listaár). Tárolt képek: ${d.stored.count} db, ${kb(d.stored.bytes)}. A heti keretet a „Limitek és csomagok" oldalon a „Receptkép" feladatnál állítod; a képkészítő prompt a „Feladatok" oldalon szerkeszthető ({title}, {ingredients}).</p>
+      <button class="primary" id="im-save">Mentés</button></div>
+    <h2>Próbakép készítése</h2>
+    <div class="panel"><div class="row"><label>Recept címe <input id="sm-t" size="30" placeholder="Csirkepaprikás nokedlivel"></label>
+      <label>Hozzávalók (vesszővel) <input id="sm-i" size="46" placeholder="csirkecomb, hagyma, paprikapor, tejföl, liszt, tojás"></label>
+      <button class="primary" id="sm-go">Kép készítése</button></div><p class="muted">A próbakép a funkció-kapcsolótól függetlenül elkészül, a napi korlátba beleszámít. A szöveg nem kerül felhasználóhoz.</p></div>
+    <h2>Képek</h2>
+    <div class="gallery">${d.images.map((x) => `<figure data-fp="${esc(x.fingerprint)}"><img loading="lazy" src="/admin/api/images/${encodeURIComponent(x.fingerprint)}/data" alt="${esc(x.title)}"><figcaption><strong>${esc(x.title)}</strong><span class="muted">${x.kind === 'sample' ? 'próbakép' : 'közös'} · ${x.width}×${x.height} · ${kb(x.bytes)}</span>${ib('del', 'data-del="1"', 'Kép törlése')}</figcaption></figure>`).join('') || '<p class="muted">Még nincs kép.</p>'}</div>`;
+  $('#im-save').onclick = () => act(async () => { await api('/settings', { method: 'PUT', body: { recipe_image_enabled: $('#im-en').checked ? '1' : '0', image_model: $('#im-model').value.trim(), image_width: $('#im-w').value, image_height: $('#im-h').value, image_daily_max: $('#im-max').value, image_daily_usd: $('#im-usd').value, image_store_max: $('#im-store').value } }); pageImages(); });
+  $('#sm-go').onclick = () => { const b = $('#sm-go'); b.disabled = true; b.textContent = 'Készül…'; act(async () => { try { await api('/images', { method: 'POST', body: { title: $('#sm-t').value, ingredients: $('#sm-i').value } }); } finally { pageImages(); } }, 'Kész'); };
+  view.querySelectorAll('figure').forEach((f) => f.addEventListener('click', (e) => { if (!e.target.closest('[data-del]')) return; if (confirm('Törlöd a képet?')) act(async () => { await api('/images/' + encodeURIComponent(f.dataset.fp), { method: 'DELETE' }); pageImages(); }); }));
+}
+
 async function pageAudit() {
   const [al, au] = await Promise.all([api('/alerts'), api('/audit')]);
   setTimeout(() => view.querySelectorAll('[data-del-alert]').forEach((b) => b.addEventListener('click', () => act(async () => { await api('/alerts/' + b.dataset.delAlert, { method: 'DELETE' }); pageAudit(); }, 'Eltüntetve'))), 0);
@@ -489,13 +514,13 @@ async function pageCompare() {
   const alive = () => document.body.contains($('#cp-runs'));
   const renderRuns = (list) => {
     $('#cp-runs').innerHTML = list.length ? `<div class="panel scroll"><table><tr><th>Mikor</th><th>Modell</th><th>Kész / összes</th><th>Költség</th><th class="act">Műveletek</th></tr>${list.map((r) => `<tr><td>${when(r.ts)}</td><td>${r.models}</td>
-      <td>${r.done + r.errors} / ${r.rows}${r.pending ? ` <span class="badge warn">${r.pending} hátra</span>` : ''}${r.errors ? ` <span class="badge bad">${r.errors} hiba</span>` : ''}</td><td>${usdTxt(r.cost_micro)}</td>
+      <td>${r.done + r.errors} / ${r.rows}${r.pending ? ` <span class="badge bad">${r.pending} hátra</span>` : ''}${r.errors ? ` <span class="badge bad">${r.errors} hiba</span>` : ''}</td><td>${usdTxt(r.cost_micro)}</td>
       <td class="act">${ib('open', `data-open="${esc(r.run_id)}"`, 'Futás megnyitása')}${r.pending && active !== r.run_id ? ` ${ib('go', `data-go="${esc(r.run_id)}"`, 'Futás folytatása')}` : ''} ${ib('del', `data-delrun="${esc(r.run_id)}"`, 'Futás törlése (az összes eredmény végleg törlődik)')}</td></tr>`).join('')}</table></div>` : '<p class="muted">Még nem volt futás.</p>';
   };
   const refreshRuns = async () => renderRuns(await api('/compare/runs'));
   const detail = (r) => {
     const checks = r.checks_json ? JSON.parse(r.checks_json) : [];
-    return `<tr><td>${esc(r.provider)}/${esc(r.model)}</td><td>${esc(r.case_id)}</td><td>${r.status === 'pending' ? '<span class="badge warn">vár</span>' : r.status === 'error' ? badge('hiba') + ' ' + esc(r.error || '') : (r.ok ? badge('ok') : badge('figyelem')) + ` ${r.recipes} recept`}</td>
+    return `<tr><td>${esc(r.provider)}/${esc(r.model)}</td><td>${esc(r.case_id)}</td><td>${r.status === 'pending' ? '<span class="badge bad">vár</span>' : r.status === 'error' ? badge('hiba') + ' ' + esc(r.error || '') : (r.ok ? badge('ok') : badge('figyelem')) + ` ${r.recipes} recept`}</td>
       <td>${r.latency_ms != null ? (r.latency_ms / 1000).toFixed(1) + ' mp' : ''}</td><td>${r.in_tokens != null ? r.in_tokens + ' / ' + r.out_tokens : ''}</td><td>${r.status === 'pending' ? '' : usdTxt(r.cost_micro)}</td>
       <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `${ib('view', `data-ans="${r.id}"`, 'Válasz megnyitása')}` : ''}</td><td class=\"act\"><button class=\"icon-btn danger\" data-delrow=\"${r.id}\" title=\"Eredmény törlése\" aria-label=\"Eredmény törlése\">${ic('trash-can')}</button></td></tr>`;
   };
@@ -576,7 +601,7 @@ async function pageCompare() {
   });
 }
 
-const routes = { compare: pageCompare, models: pageModels, tasks: pageTasks, '': pageOverview, providers: pageProviders, routes: pageTasks, limits: pageLimits, usage: () => pageUsage(), recipes: () => pageRecipes(), settings: pageSettings, audit: pageAudit };
+const routes = { compare: pageCompare, models: pageModels, tasks: pageTasks, '': pageOverview, providers: pageProviders, routes: pageTasks, limits: pageLimits, usage: () => pageUsage(), recipes: () => pageRecipes(), images: () => pageImages(), settings: pageSettings, audit: pageAudit };
 async function route() {
   const key = location.hash.replace(/^#\//, '');
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#/' + key));

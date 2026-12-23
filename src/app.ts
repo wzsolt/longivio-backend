@@ -6,6 +6,7 @@ import { executeTask } from './router.ts';
 import { cleanRecipe, offTopicMessage, precheckInput, ruleViolations } from './guard.ts';
 import { cacheRecipes, sanitizeParams } from './recipes.ts';
 import { chatUserJson, finalizeChat, parseChat } from './chat.ts';
+import { checkImageInput, imageSettings, parseImageInput, recipeImage } from './images.ts';
 import { getSetting } from './settings.ts';
 import { errorJson, json, nextWeekStart, weekKey } from './util.ts';
 import type { FetchFn } from './providers/index.ts';
@@ -18,6 +19,7 @@ export async function handleApp(req: Request, env: Env, url: URL, ctx: Execution
   if (req.method === 'GET' && url.pathname === '/v1/recipes/cached') return cachedRecipes(req, env, url, body);
   const m = url.pathname.match(/^\/v1\/ai\/([a-z_]+)$/);
   if (m && req.method === 'POST' && m[1] === 'recipe_refine') return runRefine(req, env, body, fetchFn);
+  if (m && req.method === 'POST' && m[1] === 'recipe_image') return runImage(req, env, body);
   if (m && req.method === 'POST' && m[1] === 'menu_chat') return runChat(req, env, body, ctx, fetchFn);
   if (m && req.method === 'POST') return runTask(req, env, m[1]!, ctx, body, fetchFn);
   return errorJson(404, 'not_found', 'ismeretlen végpont');
@@ -49,7 +51,8 @@ async function config(req: Request, env: Env, body: Uint8Array): Promise<Respons
     const a = await getAllowance(env, id.principalId, id.planId, t.id, ms);
     out[t.id] = { weekly_limit: a.limit, weekly_used: a.used, weekly_left: Math.max(a.limit - a.used, 0), credits: a.credits };
   }
-  return json({ plan: id.planId, week: weekKey(ms), resets_at: nextWeekStart(ms), tasks: out });
+  const features = { recipe_image: (await imageSettings(env)).enabled && !!(env.AI || env.IMAGE_MOCK === '1') };
+  return json({ plan: id.planId, week: weekKey(ms), resets_at: nextWeekStart(ms), tasks: out, features });
 }
 
 async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionContext, bodyBytes: Uint8Array, fetchFn?: FetchFn): Promise<Response> {
@@ -385,4 +388,43 @@ async function runChat(req: Request, env: Env, bodyBytes: Uint8Array, ctx: Execu
     }
   })());
   return new Response(readable, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } });
+}
+
+/**
+ * Receptkép (AI-kép a mentett recepthez). Közös recept: a kép egyszer készül és közös; saját recept: elkészül és visszamegy,
+ * a szerver nem tárol belőle semmit. A keretet csak új kép készítésekor vonjuk le.
+ */
+async function runImage(req: Request, env: Env, bodyBytes: Uint8Array): Promise<Response> {
+  if ((await getSetting(env, 'ai_enabled', '1')) !== '1') return errorJson(503, 'ai_disabled', 'az AI jelenleg ki van kapcsolva');
+  const id = await authenticateApp(req, env, bodyBytes);
+  if (id instanceof Response) return id;
+  if (!(await imageSettings(env)).enabled) return errorJson(503, 'image_disabled', 'a receptkép funkció jelenleg ki van kapcsolva');
+  let body: any;
+  try { body = JSON.parse(new TextDecoder().decode(bodyBytes)); } catch { return errorJson(400, 'bad_json', 'érvénytelen JSON'); }
+  const inp = parseImageInput(body);
+  if (!inp) return errorJson(400, 'bad_request', 'cím és hozzávalók szükségesek');
+  const ms = Date.now();
+  if (!checkImageInput(inp)) {
+    const al = await getAllowance(env, id.principalId, id.planId, 'recipe_image', ms);
+    return json({ error: { code: 'off_topic', message: offTopicMessage(inp.language) }, remaining: remainingOf(al, ms) }, 422);
+  }
+  const perMin = parseInt(await getSetting(env, 'rate_per_min', '6'), 10);
+  if (perMin > 0 && (await recentRequestCount(env, id.principalId, ms)) >= perMin) return errorJson(429, 'rate_limited', 'túl sok kérés, várj egy percet');
+  const requestId = crypto.randomUUID();
+  const reservation = await reserve(env, id.principalId, id.planId, 'recipe_image', ms);
+  if (!reservation) {
+    // Elfogyott a keret: a már elkészült közös kép ettől még jár.
+    const ex = await recipeImage(env, inp, { principalId: id.principalId, planId: id.planId, requestId, onlyExisting: true });
+    const a = await getAllowance(env, id.principalId, id.planId, 'recipe_image', ms);
+    if (ex.ok) return json({ data: { image: ex.image, shared: ex.shared }, request_id: requestId, remaining: remainingOf(a, ms), charged: false });
+    return json({ error: { code: 'quota_exceeded', message: 'elfogyott a heti keret' }, remaining: remainingOf(a, ms) }, 402);
+  }
+  const r = await recipeImage(env, inp, { principalId: id.principalId, planId: id.planId, requestId });
+  if (!r.ok || !r.charged) await release(env, id.principalId, 'recipe_image', ms, reservation);
+  const a = await getAllowance(env, id.principalId, id.planId, 'recipe_image', ms);
+  if (!r.ok) {
+    if (r.code === 'image_disabled') return errorJson(503, 'image_disabled', 'a receptkép funkció jelenleg ki van kapcsolva');
+    return errorJson(503, 'image_unavailable', 'a képkészítés most nem érhető el, nem vontunk le keretet');
+  }
+  return json({ data: { image: r.image, shared: r.shared }, request_id: requestId, remaining: remainingOf(a, ms), charged: r.charged });
 }

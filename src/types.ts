@@ -1,5 +1,7 @@
 export interface Env {
   DB: D1Database;
+  AI?: { run(model: string, input: unknown, options?: unknown): Promise<unknown> };   // Workers AI (képkészítés)
+  IMAGE_MOCK?: string;         // csak helyi fejlesztés: "1" = a képmodell helyett fix próbakép
   MASTER_KEY: string;          // base64, 32 bájt: a szolgáltatói kulcsok titkosítása
   HMAC_KEY: string;            // base64: a felhasználói azonosítók álnevesítése
   ACCESS_TEAM_DOMAIN?: string;

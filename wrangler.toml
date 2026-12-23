@@ -12,6 +12,10 @@ database_name = "longivio-ai"
 database_id = "2e599370-2488-4221-b847-b77ec3f9941c"
 migrations_dir = "migrations"
 
+# Workers AI: a receptképek készítése (alapból kikapcsolt funkció; a Cloudflare napi ingyenes keretén belül, fizetős csomag nélkül)
+[ai]
+binding = "AI"
+
 [triggers]
 # Napi modell-egészség ellenőrzés (04:15 UTC)
 crons = ["15 4 * * *"]

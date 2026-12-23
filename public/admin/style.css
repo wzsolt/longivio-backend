@@ -189,3 +189,8 @@ tr.prov td:first-child{min-width:130px}
 .icon-btn .ic,.icon-btn svg{pointer-events:none}
 .icon-btn:not(.danger):hover{background:rgba(95,163,52,.16);color:var(--accent)}
 td.act .icon-btn{margin-left:2px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}
+.gallery figure{margin:0;border:1px solid var(--line-strong);border-radius:12px;overflow:hidden;background:var(--panel,#111)}
+.gallery img{display:block;width:100%;aspect-ratio:3/2;object-fit:cover;background:#000}
+.gallery figcaption{display:flex;flex-direction:column;gap:4px;padding:10px 12px;font-size:13px;position:relative}
+.gallery figcaption .icon-btn{position:absolute;right:8px;top:8px}

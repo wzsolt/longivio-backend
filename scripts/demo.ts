@@ -5,7 +5,7 @@ import { writeFileSync, rmSync } from 'node:fs';
 import { encryptSecret } from '../src/crypto.ts';
 
 const master = Buffer.alloc(32, 3).toString('base64');
-writeFileSync('.dev.vars', `MASTER_KEY=${master}\nHMAC_KEY=${Buffer.alloc(32, 5).toString('base64')}\nADMIN_DEV=1\nDEV_AUTH=1\n`);
+writeFileSync('.dev.vars', `MASTER_KEY=${master}\nHMAC_KEY=${Buffer.alloc(32, 5).toString('base64')}\nADMIN_DEV=1\nDEV_AUTH=1\nIMAGE_MOCK=1\n`);
 const run = (cmd: string) => { const r = spawnSync(cmd, { shell: true, stdio: 'inherit' }); if (r.status) process.exit(r.status); };
 rmSync('.wrangler/state', { recursive: true, force: true });
 run('npx wrangler d1 migrations apply longivio-ai --local --persist-to .wrangler/state');
