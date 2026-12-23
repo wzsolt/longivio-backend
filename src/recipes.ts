@@ -7,6 +7,7 @@ export const ALLERGEN_GROUPS = [
   'sesame', 'sulphites', 'lupin', 'molluscs',
 ] as const;
 
+export const APPROACHES = ['balanced', 'mediterranean', 'plant_based', 'flexible', 'family_friendly', 'quick_weekdays', 'cheap', 'seasonal', 'use_leftovers', 'varied'] as const;
 const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack', 'dessert', 'soup', 'main', 'side', 'salad'];
 
 const strList = (v: unknown, allowed?: readonly string[], max = 12): string[] =>
@@ -15,6 +16,9 @@ const strList = (v: unknown, allowed?: readonly string[], max = 12): string[] =>
     .map((x) => x.trim().toLowerCase())
     .filter((x) => x.length > 0 && x.length <= 40 && (!allowed || allowed.includes(x)))
     .slice(0, max);
+
+const ingredientList = (v: unknown): string[] =>
+  [...new Set(strList(v, undefined, 30).filter((x) => x.length >= 2 && /^[\p{L}\p{N} .'’-]+$/u.test(x)))];
 
 /**
  * A készítési paraméterek fehérlistás tisztítása a gyorsítótárhoz. Szabad szöveg (megjegyzés, név, stb.)
@@ -28,6 +32,11 @@ export function sanitizeParams(p: any): Record<string, unknown> {
   out.diet = strList(p?.diet, undefined, 5);
   if (Number.isInteger(p?.servings) && p.servings > 0 && p.servings <= 20) out.servings = p.servings;
   if (Number.isInteger(p?.max_minutes) && p.max_minutes > 0 && p.max_minutes <= 600) out.max_minutes = p.max_minutes;
+  out.avoid_ingredients = ingredientList(p?.avoid_ingredients);
+  out.prefer_ingredients = ingredientList(p?.prefer_ingredients);
+  out.approaches = strList(p?.approaches, APPROACHES, 10);
+  // A felhasználó saját megjegyzése: csak a modellhívásig él, a gyorsítótárba soha nem kerül (cacheRecipes eltávolítja).
+  if (typeof p?.notes === 'string') { const n = p.notes.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400); if (n) out.notes = n; }
   if (typeof p?.cuisine === 'string' && /^[\p{L} -]{2,30}$/u.test(p.cuisine)) out.cuisine = p.cuisine.toLowerCase();
   return out;
 }
@@ -41,6 +50,9 @@ export async function fingerprint(title: string, ingredientNames: string[]): Pro
 export async function cacheRecipes(env: Env, data: any, params: any, language: string, provider: string, model: string): Promise<number> {
   const list: any[] = Array.isArray(data?.recipes) ? data.recipes : [];
   const clean = sanitizeParams(params);
+  // Személyes vagy egyedi kérés (megjegyzés) alapján készült receptet nem tárolunk; a személyes jellegű listák sem kerülnek a paraméterek közé.
+  if (clean.notes) return 0;
+  delete clean.avoid_ingredients; delete clean.prefer_ingredients; delete clean.notes;
   let saved = 0;
   for (const r of list) {
     if (typeof r?.title !== 'string' || !Array.isArray(r?.ingredients)) continue;

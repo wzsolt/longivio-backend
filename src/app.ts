@@ -3,8 +3,7 @@ import { authenticateApp } from './auth.ts';
 import { issueChallenge, registerDevice } from './identity.ts';
 import { getAllowance, recentRequestCount, release, reserve } from './quota.ts';
 import { executeTask } from './router.ts';
-import { cleanRecipe, offTopicMessage, precheckInput } from './guard.ts';
-import { detectGroups, normalizeGroups } from './allergens.ts';
+import { cleanRecipe, offTopicMessage, precheckInput, ruleViolations } from './guard.ts';
 import { cacheRecipes, sanitizeParams } from './recipes.ts';
 import { getSetting } from './settings.ts';
 import { errorJson, json, nextWeekStart, weekKey } from './util.ts';
@@ -99,6 +98,15 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
     await release(env, id.principalId, taskId, ms, reservation);
     return json({ error: { code: 'ai_unavailable', message: 'az AI most nem érhető el, nem vontunk le keretet' }, request_id: requestId }, 503);
   }
+  if (taskId === 'recipe_generate' && Array.isArray(res.data?.recipes)) {
+    // Kemény szabályok (kerülendő csoport/hozzávaló, étrend) szerveroldali ellenőrzése: a szabályt sértő recept nem jut el az apphoz.
+    const kept = res.data.recipes.filter((r: any) => ruleViolations(r, params).length === 0);
+    if (!kept.length) {
+      await release(env, id.principalId, taskId, ms, reservation);
+      return json({ error: { code: 'rule_violation', message: 'a javasolt receptek nem feleltek meg a kerülendő összetevőknek vagy az étrendnek, nem vontunk le keretet' }, request_id: requestId }, 503);
+    }
+    res.data = { ...res.data, recipes: kept };
+  }
   if (task.cache_recipes) {
     ctx.waitUntil(cacheRecipes(env, res.data, sanitizeParams(body?.params), language, res.provider_id, res.model).catch(() => 0));
   }
@@ -152,6 +160,7 @@ async function runRefine(req: Request, env: Env, bodyBytes: Uint8Array, fetchFn?
       : `Replace this ingredient with a suitable alternative: "${ing}".`;
   }
   const params = sanitizeParams(body?.params);
+  if (typeof params.notes === 'string') checkText = (checkText + ' ' + params.notes).trim();
   const user = JSON.stringify({ language, params, recipe, instruction, user_text: userText });
   if (user.length > task.max_input_chars) return errorJson(413, 'too_large', 'a kérés túl nagy');
   const ms = Date.now();
@@ -202,13 +211,12 @@ async function runRefine(req: Request, env: Env, bodyBytes: Uint8Array, fetchFn?
     await undo();
     return json({ error: { code: 'ai_unavailable', message: 'az AI most nem érhető el, nem vontunk le keretet' }, request_id: requestId }, 503);
   }
-  // A kerülendő allergéncsoport kemény szabály: ha az eredmény tartalmazza, nem adjuk át.
+  // A kemény szabályok (kerülendő csoport/hozzávaló, étrend) szerveroldali ellenőrzése: ha az eredmény sérti, nem adjuk át.
   const out = res.data.recipes[0];
-  const avoid: string[] = (params.avoid_groups as string[]) ?? [];
-  const present = new Set([...normalizeGroups(out.contains_allergen_groups), ...detectGroups(out.ingredients.map((i: any) => String(i?.name ?? '')))]);
-  if (avoid.some((g) => present.has(g as any))) {
+  const bad = ruleViolations(out, params);
+  if (bad.length) {
     await undo();
-    return json({ error: { code: 'avoided_allergen', message: 'a módosított recept kerülendő összetevőt tartalmazna, nem vontunk le keretet' }, request_id: requestId }, 503);
+    return json({ error: { code: 'avoided_allergen', message: 'a módosított recept kerülendő összetevőt vagy az étrendnek nem megfelelőt tartalmazna, nem vontunk le keretet', detail: bad }, request_id: requestId }, 503);
   }
   if (!known) {   // ismeretlen vagy lejárt hivatkozás: új lánc, ingyenes finomítás nélkül
     chainId = crypto.randomUUID();
@@ -227,6 +235,7 @@ async function cachedRecipes(req: Request, env: Env, url: URL, body: Uint8Array)
   const lang = url.searchParams.get('language') ?? 'hu';
   const meal = url.searchParams.get('meal_type');
   const avoid = (url.searchParams.get('avoid') ?? '').split(',').filter(Boolean);
+  const rules = sanitizeParams({ avoid_groups: avoid, avoid_ingredients: (url.searchParams.get('avoid_ingredients') ?? '').split(',').filter(Boolean), diet: (url.searchParams.get('diet') ?? '').split(',').filter(Boolean) });
   const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '20', 10) || 20, 50);
   const rows = await env.DB.prepare(
     "SELECT id, title, recipe_json, meal_types, tags, allergen_groups FROM recipes WHERE language = ? AND status != 'hidden' ORDER BY uses ASC, id DESC LIMIT 400",
@@ -234,7 +243,8 @@ async function cachedRecipes(req: Request, env: Env, url: URL, body: Uint8Array)
   const out = rows.results.filter((r) => {
     if (meal && !JSON.parse(r.meal_types).includes(meal)) return false;
     const groups: string[] = JSON.parse(r.allergen_groups);
-    return !avoid.some((g) => groups.includes(g));
+    if (avoid.some((g) => groups.includes(g))) return false;
+    return ruleViolations(JSON.parse(r.recipe_json), rules).length === 0;   // a gyorsítótár sem adhat ki szabálysértő receptet
   }).slice(0, limit).map((r) => ({ id: r.id, recipe: JSON.parse(r.recipe_json) }));
   // Figyelem: az allergén-csoportot a modell állítja; az appnak a saját determinisztikus ellenőrzését is le kell futtatnia.
   return json({ recipes: out, note: 'allergen_groups_unverified' });

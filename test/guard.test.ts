@@ -76,3 +76,17 @@ test('allergén-felismerés: növényi tej és vaj nem tej, a broth nem kenyér'
   assert.deepEqual(detectGroups(['Kokosmilch', 'coconut milk', 'mogyoróvaj', 'peanut butter']).sort(), ['peanuts']);
   assert.deepEqual(detectGroups(['butter', 'Brot']).sort(), ['gluten', 'milk']);
 });
+
+test('szabály-ellenőrzés és paraméter-tisztítás', async () => {
+  const { ruleViolations } = await import('../src/guard.ts');
+  const { sanitizeParams } = await import('../src/recipes.ts');
+  const r = (names: string[], extra: any = {}) => ({ title: 'T', ingredients: names.map((n) => ({ name: n })), contains_allergen_groups: [], ...extra });
+  assert.deepEqual(ruleViolations(r(['rizs', 'gomba']), { avoid_ingredients: ['gombák'] }), ['ingredient:gombák']);
+  assert.deepEqual(ruleViolations(r(['csirkemell', 'rizs']), { diet: ['vegetarian'] }), ['diet:vegetarian']);
+  assert.deepEqual(ruleViolations(r(['lazac']), { diet: ['pescatarian'] }), []);
+  assert.deepEqual(ruleViolations(r(['lazac']), { diet: ['vegetarian'] }), ['diet:vegetarian']);
+  assert.ok(ruleViolations(r(['tej', 'rizs']), { diet: ['vegan'] }).length > 0);
+  assert.deepEqual(ruleViolations(r(['rizs', 'zöldborsó']), { diet: ['vegan'], avoid_ingredients: ['mogyoró'] }), []);
+  const p: any = sanitizeParams({ avoid_ingredients: ['Gomba', 'x', 'a'.repeat(60)], prefer_ingredients: ['bazsalikom'], approaches: ['cheap', 'nope'], notes: '  sok\n\ttér ' + 'x'.repeat(500) });
+  assert.deepEqual(p.avoid_ingredients, ['gomba']); assert.deepEqual(p.approaches, ['cheap']); assert.ok(p.notes.length <= 400 && !p.notes.includes('\n'));
+});
