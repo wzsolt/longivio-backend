@@ -205,26 +205,38 @@ async function pageOverview(days = 30) {
 
 async function pageProviders() {
   const list = await api('/providers');
+  const provBadge = (p) => (!p.has_key ? '<span class="badge warn">nincs kulcs</span>' : stBadge(p.status));
   view.innerHTML = `<h1>Szolgáltatók és API-kulcsok</h1>
     <p class="muted">A kulcsot csak beírni lehet, visszaolvasni nem: titkosítva tárolódik, itt az utolsó 4 karaktere látszik.</p>
     ${list.map((p) => `<div class="panel prov" data-id="${esc(p.id)}">
-      <h3>${esc(p.name)}${['openai', 'anthropic', 'gemini', 'openrouter'].includes(p.id) ? '' : ` <span class="muted">(${esc(p.id)} · ${esc(p.kind)})</span>`} ${stBadge(p.status)} ${p.enabled ? '<span class="badge ok">bekapcsolva</span>' : '<span class="badge warn">kikapcsolva</span>'}</h3>
+      <div class="row" style="margin:0"><h3 style="margin:0">${esc(p.name)}${['openai', 'anthropic', 'gemini', 'openrouter'].includes(p.id) ? '' : ` <span class="muted">(${esc(p.id)} · ${esc(p.kind)})</span>`}</h3> ${provBadge(p)}
+        <span style="margin-left:auto" class="row"><label class="row" style="margin:0" title="Szolgáltató ki-be kapcsolása"><input type="checkbox" class="switch tg" ${p.enabled ? 'checked' : ''} aria-label="Bekapcsolva"> <span class="muted">${p.enabled ? 'bekapcsolva' : 'kikapcsolva'}</span></label><button data-a="edit">Szerkesztés</button></span></div>
       ${p.status_detail ? `<div class="muted">${esc(p.status_detail)}</div>` : ''}
-      <div class="row"><span class="muted">API-kulcs: ${p.has_key ? '•••• ' + esc(p.key_last4 || '') : 'nincs beállítva'}</span><button data-a="setkey" class="primary">${p.has_key ? 'Kulcs cseréje' : 'Kulcs megadása'}</button>${p.has_key ? '<button data-a="delkey" class="danger">Kulcs törlése</button>' : ''}<button data-a="url">Haladó: alap-URL</button></div>
-      <div class="row"><button data-a="toggle">${p.enabled ? 'Kikapcsolás' : 'Bekapcsolás'}</button><button data-a="test">Kapcsolat és modell-lista teszt</button>${p.status !== 'ok' ? '<button data-a="reset">Hiba törlése</button>' : ''}<span class="res muted"></span></div></div>`).join('')}
+      <div class="row"><span class="muted">API-kulcs: ${p.has_key ? '•••• ' + esc(p.key_last4 || '') : 'nincs beállítva'}</span><span class="muted">· ${esc(p.base_url)}</span></div>
+      <div class="row"><button data-a="test">Kapcsolat és modell-lista teszt</button><span class="res muted"></span></div></div>`).join('')}
     <div class="row"><button id="np-open" class="primary">Új OpenAI-kompatibilis szolgáltató</button></div>`;
   view.querySelectorAll('.prov').forEach((el) => {
     const id = el.dataset.id; const res = $('.res', el);
+    const p = list.find((x) => x.id === id);
+    $('.tg', el).addEventListener('change', (e) => act(async () => { await api(`/providers/${id}`, { method: 'PUT', body: { enabled: e.target.checked } }); pageProviders(); }, e.target.checked ? 'Bekapcsolva' : 'Kikapcsolva'));
     el.addEventListener('click', (e) => {
       const a = e.target.dataset?.a; if (!a) return;
-      const p = list.find((x) => x.id === id);
-      if (a === 'url') openModal({ title: `Alap-URL: ${p.name}`, html: `<label>Alap-URL <input class="base" size="46" value="${esc(p.base_url)}"></label><div class="row modal-f"><button data-a="saveurl" class="primary">Mentés</button><button data-close>Mégse</button></div>`,
-        onMount: (box, { close, clean }) => box.addEventListener('click', (ev) => { if (ev.target.dataset?.a === 'saveurl') act(async () => { await api(`/providers/${id}`, { method: 'PUT', body: { base_url: $('.base', box).value } }); clean(); close(); pageProviders(); }); }) });
-      if (a === 'setkey') openModal({ title: `API-kulcs: ${p.name}`, html: `<p class="muted">A kulcsot csak beírni lehet, visszaolvasni nem: titkosítva tárolódik.</p><label>API-kulcs <input class="key" type="password" autocomplete="off" placeholder="${p.has_key ? '•••• ' + esc(p.key_last4 || '') : 'nincs beállítva'}" size="46"></label><div class="row modal-f"><button data-a="savekey" class="primary">Kulcs mentése</button><button data-close>Mégse</button></div>`,
-        onMount: (box, { close, clean }) => box.addEventListener('click', (ev) => { if (ev.target.dataset?.a !== 'savekey') return; const k = $('.key', box).value; if (!k) return toast('Írd be a kulcsot'); act(async () => { await api(`/providers/${id}/key`, { method: 'PUT', body: { key: k } }); clean(); close(); toast('Kulcs elmentve, modell-lista betöltése…'); await api('/catalog/sync', { method: 'POST' }).catch(() => {}); pageProviders(); }, 'Kulcs elmentve, a modell-lista betöltve'); }) });
-      if (a === 'delkey') { if (confirm('Törlöd a kulcsot? A szolgáltató kikapcsol.')) act(async () => { await api(`/providers/${id}/key`, { method: 'DELETE' }); pageProviders(); }); }
-      if (a === 'toggle') act(async () => { await api(`/providers/${id}`, { method: 'PUT', body: { enabled: !p.enabled } }); pageProviders(); });
-      if (a === 'reset') act(async () => { await api(`/providers/${id}/reset`, { method: 'POST' }); pageProviders(); });
+      if (a === 'edit') openModal({ title: `Szolgáltató szerkesztése: ${p.name}`, html: `<p class="muted">A kulcsot csak beírni lehet, visszaolvasni nem: titkosítva tárolódik. Üresen hagyva a kulcs nem változik.</p>
+          <label>API-kulcs <input class="key" type="password" autocomplete="off" placeholder="${p.has_key ? '•••• ' + esc(p.key_last4 || '') : 'nincs beállítva'}" size="46"></label>
+          <label>Alap-URL <input class="base" size="46" value="${esc(p.base_url)}"></label>
+          <div class="row"><label class="row" style="margin:0"><input type="checkbox" class="switch en" ${p.enabled ? 'checked' : ''}> Bekapcsolva</label></div>
+          <div class="row modal-f">${p.has_key ? '<button data-a="delkey" class="danger">Kulcs törlése</button>' : ''}${p.status !== 'ok' && p.has_key ? '<button data-a="reset">Hiba törlése</button>' : ''}<span style="flex:1"></span><button data-a="save" class="primary">Mentés</button><button data-close>Mégse</button></div>`,
+        onMount: (box, { close, clean }) => box.addEventListener('click', (ev) => {
+          const b = ev.target.dataset?.a; if (!b) return;
+          if (b === 'save') act(async () => {
+            const key = $('.key', box).value, url = $('.base', box).value.trim(), en = $('.en', box).checked;
+            if (url !== p.base_url || en !== !!p.enabled) await api(`/providers/${id}`, { method: 'PUT', body: { base_url: url, enabled: en } });
+            if (key) { await api(`/providers/${id}/key`, { method: 'PUT', body: { key } }); clean(); close(); toast('Kulcs elmentve, modell-lista betöltése…'); await api('/catalog/sync', { method: 'POST' }).catch(() => {}); } else { clean(); close(); }
+            pageProviders();
+          }, 'Elmentve');
+          if (b === 'delkey' && confirm('Törlöd a kulcsot? A szolgáltató kikapcsol.')) act(async () => { await api(`/providers/${id}/key`, { method: 'DELETE' }); clean(); close(); pageProviders(); });
+          if (b === 'reset') act(async () => { await api(`/providers/${id}/reset`, { method: 'POST' }); clean(); close(); pageProviders(); });
+        }) });
       if (a === 'test') { res.textContent = 'Teszt…'; api(`/providers/${id}/test`, { method: 'POST' }).then((r) => {
         res.textContent = r.ok ? `Rendben (${r.latency_ms} ms), ${r.model_count} modell.` + (r.missing_models?.length ? ` Hiányzik a listából: ${r.missing_models.join(', ')}` : '') : `Hiba: ${r.error}`; }).catch((er) => { res.textContent = 'Hiba: ' + er.message; }); }
     });
