@@ -175,3 +175,11 @@ body.modal-open{overflow:hidden}
 @keyframes mshake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
 @media (prefers-reduced-motion:reduce){.modal-ov,.modal{transition:none}.modal.shake{animation:none}}
 @media (max-width:600px){.modal-ov{padding:0}.modal,.modal.wide{width:100%;min-height:100vh;border-radius:0}}
+
+/* Műveletek oszlop: a sorok jobb szélén */
+th.act,td.act{text-align:right;white-space:nowrap}
+td.act .switch{vertical-align:middle;margin-right:6px}
+td.act button{margin-left:4px}
+tr.prov td:nth-child(2),tr.prov td:nth-child(3){white-space:nowrap}
+tr.prov td:nth-child(4){word-break:break-word;max-width:240px;font-size:.85rem}
+tr.prov td:first-child{min-width:130px}

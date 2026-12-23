@@ -208,12 +208,11 @@ async function pageProviders() {
   const provBadge = (p) => (!p.has_key ? '<span class="badge warn">nincs kulcs</span>' : stBadge(p.status));
   view.innerHTML = `<h1>Szolgáltatók és API-kulcsok</h1>
     <p class="muted">A kulcsot csak beírni lehet, visszaolvasni nem: titkosítva tárolódik, itt az utolsó 4 karaktere látszik.</p>
-    ${list.map((p) => `<div class="panel prov" data-id="${esc(p.id)}">
-      <div class="row" style="margin:0"><h3 style="margin:0">${esc(p.name)}${['openai', 'anthropic', 'gemini', 'openrouter'].includes(p.id) ? '' : ` <span class="muted">(${esc(p.id)} · ${esc(p.kind)})</span>`}</h3> ${provBadge(p)}
-        <span style="margin-left:auto" class="row"><label class="row" style="margin:0" title="Szolgáltató ki-be kapcsolása"><input type="checkbox" class="switch tg" ${p.enabled ? 'checked' : ''} aria-label="Bekapcsolva"> <span class="muted">${p.enabled ? 'bekapcsolva' : 'kikapcsolva'}</span></label><button data-a="edit">Szerkesztés</button></span></div>
-      ${p.status_detail ? `<div class="muted">${esc(p.status_detail)}</div>` : ''}
-      <div class="row"><span class="muted">API-kulcs: ${p.has_key ? '•••• ' + esc(p.key_last4 || '') : 'nincs beállítva'}</span><span class="muted">· ${esc(p.base_url)}</span></div>
-      <div class="row"><button data-a="test">Kapcsolat és modell-lista teszt</button><span class="res muted"></span></div></div>`).join('')}
+    <div class="panel scroll"><table><tr><th>Szolgáltató</th><th>Állapot</th><th>API-kulcs</th><th>Alap-URL</th><th class="act">Műveletek</th></tr>
+    ${list.map((p) => `<tr class="prov" data-id="${esc(p.id)}"><td><strong>${esc(p.name)}</strong>${['openai', 'anthropic', 'gemini', 'openrouter'].includes(p.id) ? '' : ` <span class="muted">(${esc(p.id)} · ${esc(p.kind)})</span>`}</td>
+      <td>${provBadge(p)}${p.status_detail ? `<div class="muted">${esc(p.status_detail)}</div>` : ''}<div class="res muted"></div></td>
+      <td>${p.has_key ? '•••• ' + esc(p.key_last4 || '') : '<span class="muted">nincs beállítva</span>'}</td><td class="muted" title="${esc(p.base_url)}">${esc(p.base_url.replace(/^https?:\/\//, ''))}</td>
+      <td class="act"><label class="row" style="margin:0;display:inline-flex" title="Be/ki"><input type="checkbox" class="switch tg" ${p.enabled ? 'checked' : ''} aria-label="Bekapcsolva"></label> <button data-a="test">Teszt</button> <button data-a="edit">Szerkesztés</button></td></tr>`).join('')}</table></div>
     <div class="row"><button id="np-open" class="primary">Új OpenAI-kompatibilis szolgáltató</button></div>`;
   view.querySelectorAll('.prov').forEach((el) => {
     const id = el.dataset.id; const res = $('.res', el);
@@ -258,12 +257,10 @@ async function pageModels() {
       <div id="ms-info" class="muted">${keyed.length ? (total ? stats.map((x) => `${esc(x.provider_name)}: ${x.n} modell elérhető`).join(' · ') + '. Válassz gyártót, vagy írj be egy nevet.' : 'A modell-lista még üres.') : ''}</div>
       <div id="ms-res"></div></div>
     <h2>Felvett modellek (${models.length})</h2>
-    ${models.map((m) => `<div class="panel prov mrow" data-id="${m.id}">
-      <div class="row" style="margin:0"><strong>${esc(m.model)}</strong><span class="badge">${esc(m.provider_name)}</span>${stBadge(m.status)}${m.lifecycle === 'deprecated' ? '<span class="badge warn">kivezetés alatt</span>' : ''}
-        <span style="margin-left:auto" class="muted">$${+m.price_in.toFixed(4)} be · $${+m.price_out.toFixed(4)} ki / 1M token</span></div>
-      ${m.status_detail ? `<div class="muted">${esc(m.status_detail)}</div>` : ''}
-      <div class="muted">Kivezetés: ${retireTxt(m)}</div>
-      <div class="row"><button data-a="edit">Szerkesztés</button></div></div>`).join('') || '<p class="muted">Még nincs felvett modell. Keress fent, és nyomd meg a „Hozzáadás" gombot.</p>'}`;
+    <div class="panel scroll"><table><tr><th>Modell</th><th>Szolgáltató</th><th>Állapot</th><th class="n">Ár (be / ki, USD/1M)</th><th>Kivezetés</th><th class="act">Műveletek</th></tr>
+    ${models.map((m) => `<tr class="mrow" data-id="${m.id}"><td><strong>${esc(m.model)}</strong>${m.label ? `<div class="muted">${esc(m.label)}</div>` : ''}</td><td><span class="badge">${esc(m.provider_name)}</span></td>
+      <td>${stBadge(m.status)}${m.lifecycle === 'deprecated' ? ' <span class="badge warn">kivezetés alatt</span>' : ''}${m.status_detail ? `<div class="muted">${esc(m.status_detail)}</div>` : ''}</td>
+      <td class="n">$${+m.price_in.toFixed(4)} / $${+m.price_out.toFixed(4)}</td><td class="muted">${retireTxt(m)}</td><td class="act"><button data-a="edit">Szerkesztés</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Még nincs felvett modell. Keress fent, és nyomd meg a „Hozzáadás" gombot.</td></tr>'}</table></div>`;
   view.querySelectorAll('.mrow').forEach((el) => el.addEventListener('click', (e) => {
     const a = e.target.dataset?.a; const id = el.dataset.id; if (!a) return;
     if (a !== 'edit') return;
@@ -335,12 +332,12 @@ async function pageLimits() {
   const lim = (p, t) => pl.limits.find((l) => l.plan_id === p && l.task_id === t)?.per_week ?? 0;
   view.innerHTML = `<h1>Limitek és csomagok</h1>
     <p class="muted">Heti keret csomagonként és feladatonként (naptári hét, hétfő 00:00 UTC-től). A bővítő kredit ezen felül fogy. A kezdőértékek csak helyfoglalók, a végleges számok tulajdonosi döntésre várnak.</p>
-    <div class="panel scroll"><table><tr><th>Csomag</th><th>AI elérhető</th>${tasks.map((t) => `<th>${esc(t.label)}</th>`).join('')}<th></th></tr>
+    <div class="panel scroll"><table><tr><th>Csomag</th><th>AI elérhető</th>${tasks.map((t) => `<th>${esc(t.label)}</th>`).join('')}<th class="act">Műveletek</th></tr>
     ${pl.plans.map((p) => `<tr data-plan="${esc(p.id)}"><td>${esc(p.label)} <span class="muted">(${esc(p.id)})</span></td><td><input type="checkbox" class="switch en" ${p.ai_enabled ? 'checked' : ''}></td>
-      ${tasks.map((t) => `<td><input type="number" min="0" max="1000" data-t="${esc(t.id)}" value="${lim(p.id, t.id)}"></td>`).join('')}<td><button class="primary" data-a="save">Mentés</button></td></tr>`).join('')}</table></div>
+      ${tasks.map((t) => `<td><input type="number" min="0" max="1000" data-t="${esc(t.id)}" value="${lim(p.id, t.id)}"></td>`).join('')}<td class="act"><button class="primary" data-a="save">Mentés</button></td></tr>`).join('')}</table></div>
     <h2>App Store termékek</h2>
-    <div class="panel scroll"><table><tr><th>Termékazonosító</th><th>Típus</th><th>Csomag</th><th class="n">Kredit</th><th></th></tr>
-    ${products.map((p) => `<tr><td>${esc(p.product_id)}</td><td>${p.kind === 'subscription' ? 'előfizetés' : 'kredit-csomag'}</td><td>${esc(p.plan_id || '')}</td><td class="n">${p.credits || ''}</td><td><button data-del="${esc(p.product_id)}" class="danger">Törlés</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Még nincs termék.</td></tr>'}</table>
+    <div class="panel scroll"><table><tr><th>Termékazonosító</th><th>Típus</th><th>Csomag</th><th class="n">Kredit</th><th class="act">Műveletek</th></tr>
+    ${products.map((p) => `<tr><td>${esc(p.product_id)}</td><td>${p.kind === 'subscription' ? 'előfizetés' : 'kredit-csomag'}</td><td>${esc(p.plan_id || '')}</td><td class="n">${p.credits || ''}</td><td class="act"><button data-del="${esc(p.product_id)}" class="danger">Törlés</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Még nincs termék.</td></tr>'}</table>
       <div class="row"><input id="pp-id" placeholder="product id (App Store Connect)" size="30"><select id="pp-k"><option value="subscription">előfizetés</option><option value="credit_pack">kredit-csomag</option></select>
       <select id="pp-p">${pl.plans.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('')}</select><input id="pp-c" type="number" placeholder="kredit" min="0"><button id="pp-add" class="primary">Mentés</button></div></div>`;
   view.querySelectorAll('tr[data-plan]').forEach((tr) => tr.addEventListener('click', (e) => {
@@ -404,10 +401,10 @@ async function pageRecipes(offset = 0) {
     <div class="panel"><div class="row"><input data-f="q" type="search" placeholder="${RC_FILTERS.q}" style="flex:1;min-width:240px"><button id="rf-go" class="primary">Szűrés</button><button id="rf-clear">Szűrők törlése</button></div>
     <div class="row">${sel('status', [['new', 'új'], ['approved', 'jóváhagyott'], ['hidden', 'elrejtett']])}${sel('language', [['hu', 'hu'], ['en', 'en'], ['de', 'de'], ['es', 'es'], ['fr', 'fr'], ['pt', 'pt']])}${sel('meal', opt('meal_types'))}${sel('tag', opt('tags'))}${sel('diet', [['vegetarian', 'vegetáriánus'], ['vegan', 'vegán'], ['pescatarian', 'pescetáriánus']])}${sel('allergen', opt('allergens'))}${sel('avoid', opt('allergens'))}${sel('refined', [['1', 'csak finomított'], ['0', 'csak eredeti']])}</div>
     <div class="row"><input data-f="model" placeholder="Modell (pontos név)" size="22"><input data-f="servings" type="number" placeholder="Adag" style="width:6em"><input data-f="max_minutes" type="number" placeholder="Max. perc" style="width:7em"><span class="muted">${fmt.format(r.total)} találat</span></div></div>
-    <div class="panel scroll"><table><tr><th>Létrehozva</th><th>Cím</th><th>Étkezés</th><th class="n">Adag / perc</th><th>Címkék</th><th>Allergén-csoport</th><th>Paraméterek</th><th>Állapot</th><th></th></tr>
+    <div class="panel scroll"><table><tr><th>Létrehozva</th><th>Cím</th><th>Étkezés</th><th class="n">Adag / perc</th><th>Címkék</th><th>Allergén-csoport</th><th>Paraméterek</th><th>Állapot</th><th class="act">Műveletek</th></tr>
     ${r.rows.map((x) => `<tr data-id="${x.id}"><td>${when(x.created_at)}</td><td><a href="#" data-open="${x.id}">${esc(x.title)}</a></td><td>${esc(txList('meal_types', x.meal_types))}</td><td class="n">${x.servings ?? '–'} / ${x.time_minutes ?? '–'}</td><td>${esc(txList('tags', x.tags))}</td><td>${esc(txList('allergens', x.allergen_groups))}</td>
       <td class="muted">${esc(Object.entries(JSON.parse(x.params_json)).filter(([, v]) => (Array.isArray(v) ? v.length : v)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join('/') : v}`).join('; '))}</td>
-      <td>${esc(x.status)}</td><td><button data-s="approved">Jóváhagy</button> <button data-s="hidden">Elrejt</button> <button data-s="del" class="danger">Töröl</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">Nincs a szűrésnek megfelelő recept.</td></tr>'}</table></div>
+      <td>${esc(x.status)}</td><td class="act"><button data-s="approved">Jóváhagy</button> <button data-s="hidden">Elrejt</button> <button data-s="del" class="danger">Töröl</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">Nincs a szűrésnek megfelelő recept.</td></tr>'}</table></div>
     <div class="row"><button id="pv" ${offset === 0 ? 'disabled' : ''}>← Újabbak</button><button id="nx" ${offset + 50 >= r.total ? 'disabled' : ''}>Régebbiek →</button></div>`;
   view.querySelectorAll('[data-f]').forEach((el) => { el.value = rcF[el.dataset.f] || ''; if (el.tagName === 'SELECT') el.onchange = () => { rcF[el.dataset.f] = el.value; pageRecipes(0); }; else el.onkeydown = (ev) => { if (ev.key === 'Enter') $('#rf-go').click(); }; });
   $('#rf-go').onclick = () => { view.querySelectorAll('[data-f]').forEach((el) => { rcF[el.dataset.f] = el.value.trim(); }); pageRecipes(0); };
@@ -460,8 +457,8 @@ async function pageSettings() {
 async function pageAudit() {
   const [al, au] = await Promise.all([api('/alerts'), api('/audit')]);
   setTimeout(() => view.querySelectorAll('[data-del-alert]').forEach((b) => b.addEventListener('click', () => act(async () => { await api('/alerts/' + b.dataset.delAlert, { method: 'DELETE' }); pageAudit(); }, 'Eltüntetve'))), 0);
-  view.innerHTML = `<h1>Riasztások és napló</h1><h2>Riasztások</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Típus</th><th>Részlet</th><th>Értesítve</th><th></th></tr>
-    ${al.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.kind)}</td><td>${esc(a.detail)}</td><td>${a.notified ? 'igen' : 'nem'}</td><td><button class="icon-btn" data-del-alert="${a.id}" title="Riasztás eltüntetése" aria-label="Riasztás eltüntetése">${ic('trash-can')}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nincs riasztás.</td></tr>'}</table></div>
+  view.innerHTML = `<h1>Riasztások és napló</h1><h2>Riasztások</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Típus</th><th>Részlet</th><th>Értesítve</th><th class="act">Műveletek</th></tr>
+    ${al.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.kind)}</td><td>${esc(a.detail)}</td><td>${a.notified ? 'igen' : 'nem'}</td><td class="act"><button class="icon-btn" data-del-alert="${a.id}" title="Riasztás eltüntetése" aria-label="Riasztás eltüntetése">${ic('trash-can')}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nincs riasztás.</td></tr>'}</table></div>
     <h2>Admin-műveletek</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Ki</th><th>Mit</th><th>Részlet</th></tr>
     ${au.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td class="muted">${esc(a.detail || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Még nincs művelet.</td></tr>'}</table></div>`;
 }
@@ -479,23 +476,23 @@ async function pageCompare() {
   const download = (name, type, text) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
   const alive = () => document.body.contains($('#cp-runs'));
   const renderRuns = (list) => {
-    $('#cp-runs').innerHTML = list.length ? `<div class="panel scroll"><table><tr><th>Mikor</th><th>Modell</th><th>Kész / összes</th><th>Költség</th><th></th></tr>${list.map((r) => `<tr><td>${when(r.ts)}</td><td>${r.models}</td>
+    $('#cp-runs').innerHTML = list.length ? `<div class="panel scroll"><table><tr><th>Mikor</th><th>Modell</th><th>Kész / összes</th><th>Költség</th><th class="act">Műveletek</th></tr>${list.map((r) => `<tr><td>${when(r.ts)}</td><td>${r.models}</td>
       <td>${r.done + r.errors} / ${r.rows}${r.pending ? ` <span class="badge warn">${r.pending} hátra</span>` : ''}${r.errors ? ` <span class="badge bad">${r.errors} hiba</span>` : ''}</td><td>${usdTxt(r.cost_micro)}</td>
-      <td><button data-open="${esc(r.run_id)}" title="Futás megnyitása">Megnyitás</button>${r.pending && active !== r.run_id ? ` <button class="primary" data-go="${esc(r.run_id)}">Folytatás</button>` : ''} <button class="danger" data-delrun="${esc(r.run_id)}" title="A futás és minden eredménye végleg törlődik">Törlés</button></td></tr>`).join('')}</table></div>` : '<p class="muted">Még nem volt futás.</p>';
+      <td class="act"><button data-open="${esc(r.run_id)}" title="Futás megnyitása">Megnyitás</button>${r.pending && active !== r.run_id ? ` <button class="primary" data-go="${esc(r.run_id)}">Folytatás</button>` : ''} <button class="danger" data-delrun="${esc(r.run_id)}" title="A futás és minden eredménye végleg törlődik">Törlés</button></td></tr>`).join('')}</table></div>` : '<p class="muted">Még nem volt futás.</p>';
   };
   const refreshRuns = async () => renderRuns(await api('/compare/runs'));
   const detail = (r) => {
     const checks = r.checks_json ? JSON.parse(r.checks_json) : [];
     return `<tr><td>${esc(r.provider)}/${esc(r.model)}</td><td>${esc(r.case_id)}</td><td>${r.status === 'pending' ? '<span class="badge warn">vár</span>' : r.status === 'error' ? badge('hiba') + ' ' + esc(r.error || '') : (r.ok ? badge('ok') : badge('figyelem')) + ` ${r.recipes} recept`}</td>
       <td>${r.latency_ms != null ? (r.latency_ms / 1000).toFixed(1) + ' mp' : ''}</td><td>${r.in_tokens != null ? r.in_tokens + ' / ' + r.out_tokens : ''}</td><td>${r.status === 'pending' ? '' : usdTxt(r.cost_micro)}</td>
-      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<button data-ans="${r.id}">Válasz megnyitása</button>` : ''}</td><td><button class=\"icon-btn\" data-delrow=\"${r.id}\" title=\"Eredmény törlése\" aria-label=\"Eredmény törlése\">${ic('trash-can')}</button></td></tr>`;
+      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<button data-ans="${r.id}">Válasz megnyitása</button>` : ''}</td><td class=\"act\"><button class=\"icon-btn\" data-delrow=\"${r.id}\" title=\"Eredmény törlése\" aria-label=\"Eredmény törlése\">${ic('trash-can')}</button></td></tr>`;
   };
   const showRun = async (run_id) => {
     const rows = await api('/compare/runs/' + encodeURIComponent(run_id));
     const by = {};
     rows.filter((r) => r.status !== 'pending').forEach((r) => { const k = `${r.provider}/${r.model}`; const b = by[k] || (by[k] = { n: 0, ok: 0, ms: 0, cost: 0, err: 0 }); b.n++; b.ms += r.latency_ms || 0; b.cost += r.cost_micro; if (r.ok) b.ok++; if (r.status === 'error') b.err++; });
     $('#cp-view').innerHTML = `<h2>Eredmény</h2><div class="panel scroll"><table><tr><th>Modell</th><th>Hibátlan / futott</th><th>Átlagos idő</th><th>Költség / kérés</th></tr>${Object.entries(by).map(([k, b]) => `<tr><td>${esc(k)}</td><td>${b.ok} / ${b.n}${b.err ? ` <span class="badge bad">${b.err} hiba</span>` : ''}</td><td>${(b.ms / b.n / 1000).toFixed(1)} mp</td><td>${usdTxt(b.cost / b.n)} (${money(b.cost / b.n)})</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Még nincs kész kérés.</td></tr>'}</table></div>
-      <h2>Részletek</h2><div class="panel scroll"><table><tr><th>Modell</th><th>Kérés</th><th>Eredmény</th><th>Idő</th><th>Token be/ki</th><th>Költség</th><th>Ellenőrzések</th><th></th></tr>${rows.map(detail).join('')}</table></div>`;
+      <h2>Részletek</h2><div class="panel scroll"><table><tr><th>Modell</th><th>Kérés</th><th>Eredmény</th><th>Idő</th><th>Token be/ki</th><th>Költség</th><th>Ellenőrzések</th><th class="act">Műveletek</th></tr>${rows.map(detail).join('')}</table></div>`;
     lastRows = rows; lastRun = run_id;
     $('#cp-view').insertAdjacentHTML('afterbegin', '<div class="row"><button id="cp-exp-json">Exportálás (JSON, teljes válaszokkal)</button><button id="cp-exp-csv">Exportálás (CSV, összegzés)</button></div>');
     return rows;
