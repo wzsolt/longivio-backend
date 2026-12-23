@@ -78,10 +78,16 @@ export function estimateCostMicro(width: number, height: number, model = IMAGE_M
   return (IMAGE_MODELS.find((m) => m.id === model) ?? IMAGE_MODELS[0]!).micro(width, height);
 }
 
-/** A mai (UTC) kép-használat a használati naplóból: darab és költség. A Cloudflare ingyenes kerete is UTC-éjfélkor nullázódik. */
+/** A mai (UTC) kép-használat a használati naplóból: darab és költség. Az admin próba- és összehasonlító képei (nincs felhasználó) nem számítanak bele, mert ezek a napi korlátot megkerülik.  A Cloudflare ingyenes kerete is UTC-éjfélkor nullázódik. */
+export async function imageAdminToday(env: Env, ms = Date.now()): Promise<{ count: number; costMicro: number }> {
+  const d = new Date(ms); const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const r = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd_micro),0) AS c FROM usage_log WHERE task_id = 'recipe_image' AND ok = 1 AND principal_id IS NULL AND ts >= ?").bind(start).first<{ n: number; c: number }>();
+  return { count: r?.n ?? 0, costMicro: r?.c ?? 0 };
+}
+
 export async function imageUsageToday(env: Env, ms = Date.now()): Promise<{ count: number; costMicro: number }> {
   const d = new Date(ms); const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-  const r = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd_micro),0) AS c FROM usage_log WHERE task_id = 'recipe_image' AND ok = 1 AND ts >= ?")
+  const r = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd_micro),0) AS c FROM usage_log WHERE task_id = 'recipe_image' AND ok = 1 AND principal_id IS NOT NULL AND ts >= ?")
     .bind(start).first<{ n: number; c: number }>();
   return { count: r?.n ?? 0, costMicro: r?.c ?? 0 };
 }
@@ -284,15 +290,15 @@ async function toImage(out: any): Promise<Generated> {
 }
 
 export async function logImageReject(env: Env, id: { principalId: string; planId: string }, code: string): Promise<void> {
-  await env.DB.prepare("INSERT INTO usage_log (ts, request_id, attempt, final, principal_id, plan_id, task_id, provider_id, model, ok, http_status, error_class, in_tokens, out_tokens, cost_usd_micro, latency_ms) VALUES (?, ?, 1, 1, ?, ?, 'recipe_image', 'workers-ai', NULL, 0, 0, ?, 0, 0, 0, 0)")
+  await env.DB.prepare("INSERT INTO usage_log (ts, request_id, attempt, final, principal_id, plan_id, task_id, provider_id, model, ok, http_status, error_class, in_tokens, out_tokens, cost_usd_micro, latency_ms) VALUES (?, ?, 1, 1, ?, ?, 'recipe_image', NULL, NULL, 0, 0, ?, 0, 0, 0, 0)")
     .bind(Date.now(), crypto.randomUUID(), id.principalId, id.planId, code).run().catch(() => {});
 }
 
 async function logImage(env: Env, o: { requestId: string; principalId: string | null; planId: string | null; model: string; ok: boolean; err?: string; cost: number; latency: number }) {
   await env.DB.prepare(
     `INSERT INTO usage_log (ts, request_id, attempt, final, principal_id, plan_id, task_id, provider_id, model, ok, http_status, error_class, in_tokens, out_tokens, cost_usd_micro, latency_ms)
-     VALUES (?, ?, 1, 1, ?, ?, 'recipe_image', 'workers-ai', ?, ?, ?, ?, 0, 0, ?, ?)`,
-  ).bind(Date.now(), o.requestId, o.principalId, o.planId, o.model, o.ok ? 1 : 0, o.ok ? 200 : 502, o.err ?? null, o.cost, o.latency).run();
+     VALUES (?, ?, 1, 1, ?, ?, 'recipe_image', ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+  ).bind(Date.now(), o.requestId, o.principalId, o.planId, o.model.startsWith(OR_PREFIX) ? 'openrouter' : 'workers-ai', o.model, o.ok ? 1 : 0, o.ok ? 200 : 502, o.err ?? null, o.cost, o.latency).run();
 }
 
 /** Kép mentése darabolva (a főrekord data_b64 mezője üres). */
@@ -342,7 +348,8 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
   const model = ctx.model ?? cfg.model; const or = model.startsWith(OR_PREFIX) ? await orModels(env) : [];
   if (!ctx.model) {   // az admin összehasonlítás saját költségplafonnal fut, a napi korlát nem vonatkozik rá
     const use = await imageUsageToday(env);
-    if (use.count >= cfg.dailyMax || use.costMicro >= cfg.dailyUsd * 1e6) return { ok: false, code: 'image_unavailable' };
+    if (use.count >= cfg.dailyMax) return { ok: false, code: 'image_unavailable', detail: `daily_cap_count ${use.count}/${cfg.dailyMax}` };
+    if (use.costMicro >= cfg.dailyUsd * 1e6) return { ok: false, code: 'image_unavailable', detail: `daily_cap_usd ${(use.costMicro / 1e6).toFixed(3)}/${cfg.dailyUsd}` };
   }
   let desc: string | null = ctx.description ?? null; let descCost = 0;
   if (!desc && !ctx.noDescribe) { const d = await describeDish(env, inp.title, inp.ingredients, ctx.requestId); if (d) { desc = d.text; descCost = d.costMicro; } }
@@ -370,4 +377,12 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
     await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model, ok: false, err: String(e?.message ?? e).slice(0, 200), cost: 0, latency: Date.now() - t0 });
     return { ok: false, code: 'image_unavailable', detail: String(e?.message ?? e).slice(0, 300) };
   }
+}
+
+/** A funkció elérhető-e most az appnak: be van kapcsolva, van képmodell-kötés, és a napi korlát nincs elérve. */
+export async function imageAvailable(env: Env): Promise<boolean> {
+  const cfg = await imageSettings(env);
+  if (!cfg.enabled || !(env.AI || env.IMAGE_MOCK === '1' || cfg.model.startsWith(OR_PREFIX))) return false;
+  const use = await imageUsageToday(env);
+  return use.count < cfg.dailyMax && use.costMicro < cfg.dailyUsd * 1e6;
 }

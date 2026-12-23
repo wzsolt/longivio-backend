@@ -6,7 +6,7 @@ import { executeTask } from './router.ts';
 import { cleanRecipe, offTopicMessage, precheckInput, ruleViolations } from './guard.ts';
 import { cacheRecipes, sanitizeParams } from './recipes.ts';
 import { chatUserJson, finalizeChat, parseChat } from './chat.ts';
-import { logImageReject, checkImageInput, imageSettings, parseImageInput, recipeImage } from './images.ts';
+import { imageAvailable, logImageReject, checkImageInput, imageSettings, parseImageInput, recipeImage } from './images.ts';
 import { getSetting } from './settings.ts';
 import { errorJson, json, nextWeekStart, weekKey } from './util.ts';
 import type { FetchFn } from './providers/index.ts';
@@ -51,7 +51,7 @@ async function config(req: Request, env: Env, body: Uint8Array): Promise<Respons
     const a = await getAllowance(env, id.principalId, id.planId, t.id, ms);
     out[t.id] = { weekly_limit: a.limit, weekly_used: a.used, weekly_left: Math.max(a.limit - a.used, 0), credits: a.credits };
   }
-  const features = { recipe_image: (await imageSettings(env)).enabled && !!(env.AI || env.IMAGE_MOCK === '1') };
+  const features = { recipe_image: await imageAvailable(env) };
   return json({ plan: id.planId, week: weekKey(ms), resets_at: nextWeekStart(ms), tasks: out, features });
 }
 
@@ -428,7 +428,7 @@ async function runImage(req: Request, env: Env, bodyBytes: Uint8Array): Promise<
   const a = await getAllowance(env, id.principalId, id.planId, 'recipe_image', ms);
   if (!r.ok) {
     if (r.code === 'image_disabled') return errorJson(503, 'image_disabled', 'a receptkép funkció jelenleg ki van kapcsolva');
-    await logImageReject(env, id, r.code);
+    await logImageReject(env, id, r.code + ('detail' in r && r.detail ? ': ' + r.detail : ''));
     return errorJson(503, 'image_unavailable', 'a képkészítés most nem érhető el, nem vontunk le keretet');
   }
   return json({ data: { image: r.image, shared: r.shared }, request_id: requestId, remaining: remainingOf(a, ms), charged: r.charged });

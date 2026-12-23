@@ -8,7 +8,7 @@ import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts'
 import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
 import { errorJson, json } from './util.ts';
-import { orPerImageUsd, deleteImages, loadImageB64, describeDish, fillOrPrices, hiddenModels, isRecommended, IMAGE_MODELS, OR_PREFIX, b64decode, checkImageInput, estimateCostMicro, fetchOrImageModels, imageSettings, imageUsageToday, isKnownImageModel, orModels, parseImageInput, recipeImage } from './images.ts';
+import { orPerImageUsd, deleteImages, loadImageB64, describeDish, fillOrPrices, hiddenModels, isRecommended, IMAGE_MODELS, OR_PREFIX, b64decode, checkImageInput, estimateCostMicro, fetchOrImageModels, imageSettings, imageUsageToday, imageAdminToday, isKnownImageModel, orModels, parseImageInput, recipeImage } from './images.ts';
 
 const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'sync_interval_days', 'litellm_url', 'open_pro_for_attested', 'allow_sandbox_receipts', 'allow_dev_attest', 'chat_messages_per_conversation', 'recipe_image_enabled', 'image_model', 'image_width', 'image_height', 'image_daily_max', 'image_daily_usd', 'image_store_max'];
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -182,7 +182,7 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
     // --- Receptképek (AI-kép): állapot, próbaképek, közös képek ---
     if (seg[0] === 'images') {
       if (seg.length === 1 && method === 'GET') {
-        const cfg = await imageSettings(env); const use = await imageUsageToday(env); const or = await orModels(env);
+        const cfg = await imageSettings(env); const use = await imageUsageToday(env); const adm = await imageAdminToday(env); const or = await orModels(env);
         const list = (await db.prepare("SELECT fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro, latency_ms FROM recipe_images WHERE kind != 'compare' ORDER BY created_at DESC LIMIT 200").all()).results;
         const cmp = (await db.prepare("SELECT fingerprint, created_at, title, model, width, height, bytes, cost_usd_micro, latency_ms, description FROM recipe_images WHERE kind = 'compare' ORDER BY created_at DESC LIMIT 300").all()).results;
         const tot = await db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS b FROM recipe_images').first<{ n: number; b: number }>();
@@ -196,7 +196,7 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         ].map((m) => ({ ...m, measured_usd: meas.get(m.id) ?? null }));
         const models = all.filter((m) => !hidden.includes(m.id) || m.id === cfg.model);
         const hiddenList = all.filter((m) => hidden.includes(m.id)).map((m) => ({ id: m.id, label: m.label }));
-        return json({ settings: cfg, today: { count: use.count, cost_usd: use.costMicro / 1e6 }, est_cost_usd: usd(estimateCostMicro(cfg.width, cfg.height, cfg.model, or)), models, hidden: hiddenList, or_priced: or.filter((m) => m.price_usd != null).length, or_total: or.length, compare: cmp,
+        return json({ settings: cfg, today: { count: use.count, cost_usd: use.costMicro / 1e6 }, today_admin: { count: adm.count, cost_usd: adm.costMicro / 1e6 }, est_cost_usd: usd(estimateCostMicro(cfg.width, cfg.height, cfg.model, or)), models, hidden: hiddenList, or_priced: or.filter((m) => m.price_usd != null).length, or_total: or.length, compare: cmp,
           ai_binding: !!env.AI || env.IMAGE_MOCK === '1', stored: { count: tot?.n ?? 0, bytes: tot?.b ?? 0 }, images: list });
       }
       if (seg[1] === 'or-refresh' && method === 'POST') {   // OpenRouter képmodell-lista frissítése a tárolt kulccsal
