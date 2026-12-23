@@ -3,7 +3,8 @@ import { authenticateApp } from './auth.ts';
 import { issueChallenge, registerDevice } from './identity.ts';
 import { getAllowance, recentRequestCount, release, reserve } from './quota.ts';
 import { executeTask } from './router.ts';
-import { offTopicMessage, precheckInput } from './guard.ts';
+import { cleanRecipe, offTopicMessage, precheckInput } from './guard.ts';
+import { detectGroups, normalizeGroups } from './allergens.ts';
 import { cacheRecipes, sanitizeParams } from './recipes.ts';
 import { getSetting } from './settings.ts';
 import { errorJson, json, nextWeekStart, weekKey } from './util.ts';
@@ -16,8 +17,16 @@ export async function handleApp(req: Request, env: Env, url: URL, ctx: Execution
   if (req.method === 'GET' && url.pathname === '/v1/config') return config(req, env, body);
   if (req.method === 'GET' && url.pathname === '/v1/recipes/cached') return cachedRecipes(req, env, url, body);
   const m = url.pathname.match(/^\/v1\/ai\/([a-z_]+)$/);
+  if (m && req.method === 'POST' && m[1] === 'recipe_refine') return runRefine(req, env, body, fetchFn);
   if (m && req.method === 'POST') return runTask(req, env, m[1]!, ctx, body, fetchFn);
   return errorJson(404, 'not_found', 'ismeretlen végpont');
+}
+
+const OFF_TOPIC_FREE_PER_DAY = 5;
+
+/** A hátralévő keret a válaszban (az app ebből frissíti a kijelzőt). */
+function remainingOf(a: { limit: number; used: number; credits: number }, ms: number) {
+  return { weekly_limit: a.limit, weekly_used: a.used, weekly_left: Math.max(a.limit - a.used, 0), credits: a.credits, resets_at: nextWeekStart(ms) };
 }
 
 async function config(req: Request, env: Env, body: Uint8Array): Promise<Response> {
@@ -50,7 +59,10 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
   const params = taskId === 'recipe_generate' ? sanitizeParams(body?.params) : (body?.params ?? {});
   const user = JSON.stringify({ language, params, input: free });
   if (user.length > task.max_input_chars) return errorJson(413, 'too_large', 'a kérés túl nagy');
-  if (!precheckInput(user)) return json({ error: { code: 'off_topic', message: offTopicMessage(language) } }, 422);
+  if (!precheckInput(user)) {
+    const al = await getAllowance(env, id.principalId, id.planId, taskId, Date.now());   // nem vonunk le semmit, a modell sem fut
+    return json({ error: { code: 'off_topic', message: offTopicMessage(language) }, remaining: remainingOf(al, Date.now()) }, 422);
+  }
 
   const budget = parseFloat(await getSetting(env, 'monthly_budget_usd', '0'));
   if (budget > 0) {
@@ -75,7 +87,13 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
   const requestId = crypto.randomUUID();
   const res = await executeTask(env, { task, user, requestId, principalId: id.principalId, planId: id.planId, fetchFn });
   if (!res.ok && res.code === 'off_topic') {
-    return json({ error: { code: 'off_topic', message: offTopicMessage(language) }, request_id: requestId }, 422);   // a keretet ilyenkor is levonjuk: a modell dolgozott
+    // A témán kívüli elutasítás nem fogyaszt keretet. Visszaélés ellen naponta az első 5 elutasítás ingyenes, utána levonódik.
+    const dayStart = Date.UTC(new Date(ms).getUTCFullYear(), new Date(ms).getUTCMonth(), new Date(ms).getUTCDate());
+    const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM usage_log WHERE principal_id = ? AND error_class = 'off_topic' AND final = 1 AND ts >= ?")
+      .bind(id.principalId, dayStart).first<{ n: number }>())?.n ?? 0;
+    if (n <= OFF_TOPIC_FREE_PER_DAY) await release(env, id.principalId, taskId, ms, reservation);
+    const al = await getAllowance(env, id.principalId, id.planId, taskId, ms);
+    return json({ error: { code: 'off_topic', message: offTopicMessage(language) }, request_id: requestId, remaining: remainingOf(al, ms) }, 422);
   }
   if (!res.ok) {
     await release(env, id.principalId, taskId, ms, reservation);
@@ -85,8 +103,121 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
     ctx.waitUntil(cacheRecipes(env, res.data, sanitizeParams(body?.params), language, res.provider_id, res.model).catch(() => 0));
   }
   const a = await getAllowance(env, id.principalId, id.planId, taskId, ms);
-  return json({ data: res.data, request_id: requestId,
-    remaining: { weekly_limit: a.limit, weekly_used: a.used, weekly_left: Math.max(a.limit - a.used, 0), credits: a.credits, resets_at: nextWeekStart(ms) } });
+  let data = res.data;
+  if (taskId === 'recipe_generate' && Array.isArray(data?.recipes)) {
+    // Minden recept kap egy szerver által kiadott hivatkozást: a hozzá tartozó 3 ingyenes finomítást ezen számoljuk.
+    const refs = data.recipes.map(() => crypto.randomUUID());
+    await env.DB.batch(refs.map((r: string) => env.DB.prepare('INSERT INTO refine_chains (chain_id, principal_id, free_used, created_at) VALUES (?, ?, 0, ?)').bind(r, id.principalId, ms)));
+    data = { ...data, recipes: data.recipes.map((r: any, i: number) => ({ ...r, recipe_ref: refs[i] })) };
+  }
+  return json({ data, request_id: requestId, remaining: remainingOf(a, ms) });
+}
+
+const FREE_REFINEMENTS = 3;
+const CHANGES: Record<string, string> = {
+  simpler: 'Make the recipe simpler: fewer ingredients and easier, shorter steps.',
+  faster: 'Make the recipe faster to prepare: reduce the total time.',
+  cheaper: 'Make the recipe cheaper: replace expensive ingredients with cheaper ones.',
+  meat_free: 'Make the recipe meat-free and fish-free (vegetarian) while keeping it tasty.',
+  different_side: 'Replace the side dish (garnish) with a different one.',
+};
+
+/** Recept finomítása: az első 3 finomítás receptenként ingyenes (szerveroldali számláló), a többi a recept-generálás keretéből fogy. */
+async function runRefine(req: Request, env: Env, bodyBytes: Uint8Array, fetchFn?: FetchFn): Promise<Response> {
+  if ((await getSetting(env, 'ai_enabled', '1')) !== '1') return errorJson(503, 'ai_disabled', 'az AI jelenleg ki van kapcsolva');
+  const id = await authenticateApp(req, env, bodyBytes);
+  if (id instanceof Response) return id;
+  const task = await env.DB.prepare("SELECT * FROM tasks WHERE id = 'recipe_refine'").first<TaskRow>();
+  if (!task) return errorJson(404, 'unknown_task', 'ismeretlen feladat');
+  let body: any;
+  try { body = JSON.parse(new TextDecoder().decode(bodyBytes)); } catch { return errorJson(400, 'bad_json', 'érvénytelen JSON'); }
+  const language = typeof body?.language === 'string' ? body.language.slice(0, 8) : 'hu';
+  const recipe = cleanRecipe(body?.recipe);
+  const kinds = ['change', 'input', 'swap'].filter((k) => body?.[k] != null && body?.[k] !== '');
+  if (!recipe || kinds.length !== 1) return errorJson(400, 'bad_request', 'kell egy érvényes recept és pontosan egy utasítás (change, input vagy swap)');
+  let instruction = '', userText: string | null = null, checkText = '';
+  if (kinds[0] === 'change') {
+    if (!CHANGES[String(body.change)]) return errorJson(400, 'bad_request', 'ismeretlen change érték');
+    instruction = CHANGES[String(body.change)]!;
+  } else if (kinds[0] === 'input') {
+    if (typeof body.input !== 'string') return errorJson(400, 'bad_request', 'az input szöveg legyen');
+    const t: string = body.input.slice(0, 300); userText = t; checkText = t;
+    instruction = 'Apply the change the user describes in user_text, as long as it is about changing this recipe.';
+  } else {
+    const ing = typeof body.swap?.ingredient === 'string' ? body.swap.ingredient.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+    if (!ing || !['missing', 'replace'].includes(body.swap?.action)) return errorJson(400, 'bad_request', 'a swap: {ingredient, action: missing|replace}');
+    checkText = ing;
+    instruction = body.swap.action === 'missing'
+      ? `The user does not have this ingredient at home: "${ing}". Adapt the recipe so it is not needed (substitute or leave it out).`
+      : `Replace this ingredient with a suitable alternative: "${ing}".`;
+  }
+  const params = sanitizeParams(body?.params);
+  const user = JSON.stringify({ language, params, recipe, instruction, user_text: userText });
+  if (user.length > task.max_input_chars) return errorJson(413, 'too_large', 'a kérés túl nagy');
+  const ms = Date.now();
+  if (checkText && !precheckInput(checkText)) {
+    const al = await getAllowance(env, id.principalId, id.planId, 'recipe_generate', ms);
+    return json({ error: { code: 'off_topic', message: offTopicMessage(language) }, remaining: remainingOf(al, ms) }, 422);
+  }
+  const budget = parseFloat(await getSetting(env, 'monthly_budget_usd', '0'));
+  if (budget > 0) {
+    const d = new Date(); const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    const r = await env.DB.prepare('SELECT COALESCE(SUM(cost_usd_micro),0) AS c FROM usage_log WHERE ts >= ?').bind(start).first<{ c: number }>();
+    if ((r?.c ?? 0) / 1e6 >= budget) return errorJson(503, 'budget_reached', 'az AI havi keret elfogyott, később próbáld újra');
+  }
+  const perMin = parseInt(await getSetting(env, 'rate_per_min', '6'), 10);
+  if (perMin > 0 && (await recentRequestCount(env, id.principalId, ms)) >= perMin) return errorJson(429, 'rate_limited', 'túl sok kérés, várj egy percet');
+
+  // Ingyenes finomítás? Csak a saját, ismert lánc számít, és a számláló atomikusan nő.
+  let chainId = typeof body?.recipe_ref === 'string' ? body.recipe_ref.slice(0, 64) : '';
+  const known = chainId ? await env.DB.prepare('SELECT chain_id FROM refine_chains WHERE chain_id = ? AND principal_id = ?').bind(chainId, id.principalId).first() : null;
+  let free = false;
+  if (known) {
+    const u = await env.DB.prepare('UPDATE refine_chains SET free_used = free_used + 1 WHERE chain_id = ? AND principal_id = ? AND free_used < ?').bind(chainId, id.principalId, FREE_REFINEMENTS).run();
+    free = u.meta.changes > 0;
+  }
+  let reservation: Awaited<ReturnType<typeof reserve>> = null;
+  if (!free) {
+    reservation = await reserve(env, id.principalId, id.planId, 'recipe_generate', ms);
+    if (!reservation) {
+      const a = await getAllowance(env, id.principalId, id.planId, 'recipe_generate', ms);
+      return json({ error: { code: 'quota_exceeded', message: 'elfogyott a heti keret' }, weekly_limit: a.limit, weekly_used: a.used, credits: a.credits, resets_at: nextWeekStart(ms) }, 402);
+    }
+  }
+  const undo = async () => {
+    if (free) await env.DB.prepare('UPDATE refine_chains SET free_used = MAX(free_used - 1, 0) WHERE chain_id = ? AND principal_id = ?').bind(chainId, id.principalId).run();
+    else if (reservation) await release(env, id.principalId, 'recipe_generate', ms, reservation);
+  };
+
+  const requestId = crypto.randomUUID();
+  const res = await executeTask(env, { task, user, requestId, principalId: id.principalId, planId: id.planId, fetchFn });
+  if (!res.ok && res.code === 'off_topic') {
+    const dayStart = Date.UTC(new Date(ms).getUTCFullYear(), new Date(ms).getUTCMonth(), new Date(ms).getUTCDate());
+    const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM usage_log WHERE principal_id = ? AND error_class = 'off_topic' AND final = 1 AND ts >= ?").bind(id.principalId, dayStart).first<{ n: number }>())?.n ?? 0;
+    if (n <= OFF_TOPIC_FREE_PER_DAY) await undo();
+    const al = await getAllowance(env, id.principalId, id.planId, 'recipe_generate', ms);
+    return json({ error: { code: 'off_topic', message: offTopicMessage(language) }, request_id: requestId, remaining: remainingOf(al, ms) }, 422);
+  }
+  if (!res.ok) {
+    await undo();
+    return json({ error: { code: 'ai_unavailable', message: 'az AI most nem érhető el, nem vontunk le keretet' }, request_id: requestId }, 503);
+  }
+  // A kerülendő allergéncsoport kemény szabály: ha az eredmény tartalmazza, nem adjuk át.
+  const out = res.data.recipes[0];
+  const avoid: string[] = (params.avoid_groups as string[]) ?? [];
+  const present = new Set([...normalizeGroups(out.contains_allergen_groups), ...detectGroups(out.ingredients.map((i: any) => String(i?.name ?? '')))]);
+  if (avoid.some((g) => present.has(g as any))) {
+    await undo();
+    return json({ error: { code: 'avoided_allergen', message: 'a módosított recept kerülendő összetevőt tartalmazna, nem vontunk le keretet' }, request_id: requestId }, 503);
+  }
+  if (!known) {   // ismeretlen vagy lejárt hivatkozás: új lánc, ingyenes finomítás nélkül
+    chainId = crypto.randomUUID();
+    await env.DB.prepare('INSERT INTO refine_chains (chain_id, principal_id, free_used, created_at) VALUES (?, ?, ?, ?)').bind(chainId, id.principalId, FREE_REFINEMENTS, ms).run();
+  }
+  const row = await env.DB.prepare('SELECT free_used FROM refine_chains WHERE chain_id = ?').bind(chainId).first<{ free_used: number }>();
+  const al = await getAllowance(env, id.principalId, id.planId, 'recipe_generate', ms);
+  return json({ data: { recipes: [{ ...out, recipe_ref: chainId }] }, recipe_ref: chainId, request_id: requestId, remaining: remainingOf(al, ms),
+    refinement: { free_left: Math.max(FREE_REFINEMENTS - (row?.free_used ?? FREE_REFINEMENTS), 0), free_total: FREE_REFINEMENTS, counted: !free } });
 }
 
 /** Gyorsítótárazott receptek keresése AI-költség nélkül (a megadott szűrők szerint). */

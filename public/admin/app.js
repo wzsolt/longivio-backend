@@ -17,7 +17,13 @@ async function api(path, opts = {}) {
 }
 function toast(msg) {
   msg = String(msg).slice(0, 220); const t = $('#toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 4000); }
-async function act(fn, ok = 'Mentve') { try { await fn(); toast(ok); } catch (e) { toast('Hiba: ' + e.message); } }
+async function refreshBadges() {
+  try {
+    const b = await api('/badges');
+    document.querySelectorAll('[data-badge]').forEach((el) => { const n = b[el.dataset.badge] || 0; el.textContent = n > 99 ? '99+' : n; el.hidden = !n; });
+  } catch { /* a jelvény nem létfontosságú */ }
+}
+async function act(fn, ok = 'Mentve') { try { await fn(); toast(ok); refreshBadges(); } catch (e) { toast('Hiba: ' + e.message); } }
 
 const fmt = new Intl.NumberFormat('hu-HU');
 const usd = (micro) => (micro || 0) / 1e6;
@@ -245,7 +251,8 @@ async function pageTasks() {
 }
 
 async function pageLimits() {
-  const [pl, tasks, products] = await Promise.all([api('/plans'), api('/tasks'), api('/products')]);
+  const [pl, allTasks, products] = await Promise.all([api('/plans'), api('/tasks'), api('/products')]);
+  const tasks = allTasks.filter((t) => t.id !== 'recipe_refine');   // a finomítás a receptgenerálás keretéből fogy
   const lim = (p, t) => pl.limits.find((l) => l.plan_id === p && l.task_id === t)?.per_week ?? 0;
   view.innerHTML = `<h1>Limitek és csomagok</h1>
     <p class="muted">Heti keret csomagonként és feladatonként (naptári hét, hétfő 00:00 UTC-től). A bővítő kredit ezen felül fogy. A kezdőértékek csak helyfoglalók, a végleges számok tulajdonosi döntésre várnak.</p>
@@ -288,19 +295,41 @@ async function pageUsage(offset = 0, f = {}) {
   $('#pv').onclick = () => pageUsage(Math.max(0, offset - 50), cur()); $('#nx').onclick = () => pageUsage(offset + 50, cur());
 }
 
+// Egy recept teljes megjelenítése (a receptgyorsítótár és az összehasonlítás is ezt használja).
+const recipeHtml = (r) => {
+  const known = new Set(['title', 'servings', 'time_minutes', 'ingredients', 'steps', 'meal_types', 'tags', 'contains_allergen_groups']);
+  const list = (a) => (Array.isArray(a) && a.length ? a.map((x) => `<span class="badge">${esc(x)}</span>`).join(' ') : '<span class="muted">–</span>');
+  const extra = Object.entries(r).filter(([k, v]) => !known.has(k) && v != null && v !== '' && !(Array.isArray(v) && !v.length));
+  return `<div class="panel recipe"><h3 style="margin-top:0">${esc(r.title)}</h3>
+    <div class="row"><span>Adag: <strong>${esc(r.servings ?? '?')}</strong></span><span>Idő: <strong>${r.time_minutes != null ? esc(r.time_minutes) + ' perc' : '?'}</strong></span></div>
+    <div class="row"><span class="muted">Étkezés</span> ${list(r.meal_types)}<span class="muted">Címkék</span> ${list(r.tags)}</div>
+    <div class="row"><span class="muted">Allergén-csoportok</span> ${list(r.contains_allergen_groups)}</div>
+    <h4>Hozzávalók</h4><table><tr><th>Név</th><th class="n">Mennyiség</th><th>Egység</th></tr>${(r.ingredients || []).map((i) => `<tr><td>${esc(i.name)}</td><td class="n">${esc(i.amount)}</td><td>${esc(i.unit)}</td></tr>`).join('')}</table>
+    <h4>Elkészítés</h4><ol>${(r.steps || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
+    ${extra.map(([k, v]) => `<div class="muted">${esc(k)}: ${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</div>`).join('')}</div>`;
+};
+const recipesFromText = (t) => { try { const j = JSON.parse(t); return Array.isArray(j.recipes) ? j.recipes : []; } catch { return null; } };
+
 async function pageRecipes(offset = 0, status = '') {
   const r = await api(`/recipes?limit=50&offset=${offset}${status ? '&status=' + status : ''}`);
   view.innerHTML = `<h1>Receptgyorsítótár</h1>
     <p class="muted">Az AI által készített receptek, később másoknak is felkínálhatók. A készítési paraméterek csak felsorolásos (nem személyes) mezők; felhasználóhoz nem köthetők. Az allergén-csoportot a modell állítja, az appnak újra kell ellenőriznie.</p>
     <div class="row"><select id="rs"><option value="">minden állapot</option><option value="new">új</option><option value="approved">jóváhagyott</option><option value="hidden">elrejtett</option></select><span class="muted">${fmt.format(r.total)} recept</span></div>
     <div class="panel scroll"><table><tr><th>Létrehozva</th><th>Cím</th><th>Étkezés</th><th>Címkék</th><th>Allergén-csoport</th><th>Paraméterek</th><th>Állapot</th><th></th></tr>
-    ${r.rows.map((x) => `<tr data-id="${x.id}"><td>${when(x.created_at)}</td><td>${esc(x.title)}</td><td>${esc(JSON.parse(x.meal_types).join(', '))}</td><td>${esc(JSON.parse(x.tags).join(', '))}</td><td>${esc(JSON.parse(x.allergen_groups).join(', '))}</td>
+    ${r.rows.map((x) => `<tr data-id="${x.id}"><td>${when(x.created_at)}</td><td><a href="#" data-open="${x.id}">${esc(x.title)}</a></td><td>${esc(JSON.parse(x.meal_types).join(', '))}</td><td>${esc(JSON.parse(x.tags).join(', '))}</td><td>${esc(JSON.parse(x.allergen_groups).join(', '))}</td>
       <td class="muted">${esc(Object.entries(JSON.parse(x.params_json)).filter(([, v]) => (Array.isArray(v) ? v.length : v)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join('/') : v}`).join('; '))}</td>
       <td>${esc(x.status)}</td><td><button data-s="approved">Jóváhagy</button> <button data-s="hidden">Elrejt</button> <button data-s="del" class="danger">Töröl</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Még nincs mentett recept.</td></tr>'}</table></div>
     <div class="row"><button id="pv" ${offset === 0 ? 'disabled' : ''}>← Újabbak</button><button id="nx" ${offset + 50 >= r.total ? 'disabled' : ''}>Régebbiek →</button></div>`;
   $('#rs').value = status; $('#rs').onchange = (e) => pageRecipes(0, e.target.value);
   $('#pv').onclick = () => pageRecipes(Math.max(0, offset - 50), status); $('#nx').onclick = () => pageRecipes(offset + 50, status);
-  view.querySelectorAll('tr[data-id]').forEach((tr) => tr.addEventListener('click', (e) => {
+  view.insertAdjacentHTML('beforeend', '<div id="rc-detail"></div>');
+  view.querySelectorAll('tr[data-id]').forEach((tr) => tr.addEventListener('click', async (e) => {
+    if (e.target.dataset?.open) {
+      e.preventDefault();
+      const d = await api('/recipes/' + e.target.dataset.open).catch((er) => { toast('Hiba: ' + er.message); return null; });
+      if (d) { $('#rc-detail').innerHTML = `<h2>Recept részletei</h2><p class="muted">Modell: ${esc(d.provider_id || '?')}/${esc(d.model || '?')} · nyelv: ${esc(d.language)} · állapot: ${esc(d.status)} · felhasználva: ${d.uses}x. A kérés szabad szövege és a felhasználó azonosítója nincs eltárolva.</p>` + recipeHtml(d.recipe); $('#rc-detail').scrollIntoView({ behavior: 'smooth' }); }
+      return;
+    }
     const s = e.target.dataset?.s; if (!s) return;
     if (s === 'del') { if (confirm('Törlöd a receptet?')) act(async () => { await api('/recipes/' + tr.dataset.id, { method: 'DELETE' }); pageRecipes(offset, status); }); }
     else act(async () => { await api('/recipes/' + tr.dataset.id, { method: 'PUT', body: { status: s } }); pageRecipes(offset, status); });
@@ -367,7 +396,7 @@ async function pageCompare() {
     const checks = r.checks_json ? JSON.parse(r.checks_json) : [];
     return `<tr><td>${esc(r.provider)}/${esc(r.model)}</td><td>${esc(r.case_id)}</td><td>${r.status === 'pending' ? '<span class="badge warn">vár</span>' : r.status === 'error' ? badge('hiba') + ' ' + esc(r.error || '') : (r.ok ? badge('ok') : badge('figyelem')) + ` ${r.recipes} recept`}</td>
       <td>${r.latency_ms != null ? (r.latency_ms / 1000).toFixed(1) + ' mp' : ''}</td><td>${r.in_tokens != null ? r.in_tokens + ' / ' + r.out_tokens : ''}</td><td>${r.status === 'pending' ? '' : usdTxt(r.cost_micro)}</td>
-      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<details><summary class="muted">válasz</summary><pre style="white-space:pre-wrap;max-width:60ch">${esc(r.text)}</pre></details>` : ''}</td></tr>`;
+      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<details><summary class="muted">válasz (teljes receptek)</summary>${(recipesFromText(r.text) ?? []).map(recipeHtml).join('') || `<pre style="white-space:pre-wrap;max-width:60ch">${esc(r.text)}</pre>`}${recipesFromText(r.text) === null ? '<div class="muted">A válasz csonka vagy nem érvényes JSON, nyers szöveg fent.</div>' : ''}</details>` : ''}</td></tr>`;
   };
   const showRun = async (run_id) => {
     const rows = await api('/compare/runs/' + encodeURIComponent(run_id));
@@ -428,7 +457,9 @@ async function route() {
   const key = location.hash.replace(/^#\//, '');
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#/' + key));
   $('#nav').classList.remove('open');
+  if (key === 'audit') await api('/alerts/seen', { method: 'POST' }).catch(() => {});
   try { await (routes[key] || routes[''])(); } catch (e) { view.innerHTML = `<p class="badge bad">Hiba: ${esc(e.message)}</p>`; }
+  refreshBadges();
 }
 $('#menu').onclick = () => $('#nav').classList.toggle('open');
 window.addEventListener('hashchange', route);

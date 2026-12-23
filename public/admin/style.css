@@ -131,3 +131,7 @@ hr{border:0;border-top:1px solid var(--line)}
   .row>label:has(>input[type=number]){flex:1 1 140px}
   .panel,.card{padding:16px}
 }
+
+/* piros jelvény a menüben */
+nav a .count{float:right;min-width:20px;padding:1px 7px;border-radius:99px;background:#e5484d;color:#fff;font-size:12px;font-weight:650;line-height:18px;text-align:center}
+nav a .count[hidden]{display:none}

@@ -261,7 +261,7 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
 
     // --- Receptgyorsítótár ---
     if (seg[0] === 'recipes') {
-      if (method === 'GET') {
+      if (method === 'GET' && seg.length === 1) {
         const st = url.searchParams.get('status');
         const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50', 10) || 50, 200), offset = parseInt(url.searchParams.get('offset') ?? '0', 10) || 0;
         const rows = await db.prepare(`SELECT id, created_at, language, title, meal_types, tags, diet, allergen_groups, params_json, provider_id, model, status, uses
@@ -270,6 +270,10 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         return json({ rows: rows.results, total: total?.n ?? 0 });
       }
       const id = parseInt(seg[1] ?? '', 10);
+      if (method === 'GET' && seg[1]) {   // egy recept teljes tartalma (felhasználó- és kérésazonosító nélkül, ilyet a tábla nem tárol)
+        const r = await db.prepare('SELECT id, created_at, language, title, recipe_json, meal_types, tags, diet, allergen_groups, params_json, provider_id, model, status, uses FROM recipes WHERE id = ?').bind(id).first<any>();
+        return r ? json({ ...r, recipe: JSON.parse(r.recipe_json) }) : errorJson(404, 'not_found', 'nincs ilyen recept');
+      }
       if (method === 'PUT' && ['new', 'approved', 'hidden'].includes(body.status)) {
         await db.prepare('UPDATE recipes SET status = ? WHERE id = ?').bind(body.status, id).run();
         await audit(env, who, 'recipe.status', { id, status: body.status });
@@ -295,6 +299,13 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         return json({ ok: true });
       }
     }
+    if (path === '/badges' && method === 'GET') {   // a bal oldali menü piros jelvényei
+      const seen = parseInt(await getSetting(env, 'alerts_seen_ts', '0'), 10) || 0;
+      const rn = await db.prepare("SELECT COUNT(*) AS n FROM recipes WHERE status = 'new'").first<{ n: number }>();
+      const an = await db.prepare('SELECT COUNT(*) AS n FROM alerts WHERE ts > ?').bind(seen).first<{ n: number }>();
+      return json({ recipes: rn?.n ?? 0, alerts: an?.n ?? 0 });
+    }
+    if (path === '/alerts/seen' && method === 'POST') { await setSetting(env, 'alerts_seen_ts', String(Date.now())); return json({ ok: true }); }
     if (path === '/alerts' && method === 'GET') return json((await db.prepare('SELECT * FROM alerts ORDER BY id DESC LIMIT 100').all()).results);
     if (path === '/audit' && method === 'GET') return json((await db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 200').all()).results);
   } catch (e) {
