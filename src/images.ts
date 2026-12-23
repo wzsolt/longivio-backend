@@ -177,11 +177,15 @@ async function generateOpenRouter(env: Env, model: string, prompt: string, width
   if (!p?.key_enc) throw new Error('nincs OpenRouter kulcs');
   const key = await decryptSecret(p.key_enc, env.MASTER_KEY);
   const ratio = Math.abs(width / height - 1.5) < 0.05 ? '3:2' : width === height ? '1:1' : width > height ? '16:9' : '9:16';
-  const r = await fetch(p.base_url.replace(/\/+$/, '') + '/images', {
+  // A telefonra küldött kép kisebb legyen: hosszabb oldala ~1024 képpont (ha a modell elfogadja a méretet; különben a saját méretével kérjük újra).
+  const k = 1024 / Math.max(width, height); const sw = Math.round((width * k) / 16) * 16, sh = Math.round((height * k) / 16) * 16;
+  const call = (extra: Record<string, unknown>) => fetch(p.base_url.replace(/\/+$/, '') + '/images', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key, 'x-title': 'Longivio' },
-    body: JSON.stringify({ model, prompt, aspect_ratio: ratio }),
+    body: JSON.stringify({ model, prompt, aspect_ratio: ratio, ...extra }),
   });
+  let r = await call({ size: `${sw}x${sh}` });
+  if (r.status === 400 || r.status === 422) r = await call({});
   const j: any = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(`OpenRouter ${r.status}: ${String(j?.error?.message ?? j?.message ?? '').slice(0, 200)}`);
   const d = j?.data?.[0];
