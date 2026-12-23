@@ -9,7 +9,7 @@ import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
 import { errorJson, json } from './util.ts';
 
-const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'sync_interval_days', 'litellm_url', 'open_pro_for_attested', 'allow_sandbox_receipts', 'allow_dev_attest'];
+const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'sync_interval_days', 'litellm_url', 'open_pro_for_attested', 'allow_sandbox_receipts', 'allow_dev_attest', 'chat_messages_per_conversation'];
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
 
 export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: FetchFn): Promise<Response> {

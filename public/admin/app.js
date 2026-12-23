@@ -302,7 +302,7 @@ async function pageLimits() {
     if (e.target.dataset?.a !== 'save') return;
     const plan = tr.dataset.plan;
     act(async () => {
-      await api(`/plans/${plan}`, { method: 'PUT', body: { ai_enabled: $('.en', tr).checked } });
+      await api(`/plans/${plan}`, { method: 'PUT', body: { chat_messages_per_conversation: String(Math.min(30, Math.max(1, parseInt($('#s-chat').value, 10) || 8))), ai_enabled: $('.en', tr).checked } });
       for (const inp of tr.querySelectorAll('input[data-t]')) await api('/limits', { method: 'PUT', body: { plan_id: plan, task_id: inp.dataset.t, per_week: parseInt(inp.value, 10) || 0 } });
     });
   }));
@@ -392,6 +392,7 @@ async function pageSettings() {
     <div class="row"><label>USD → Ft árfolyam <input id="s-fx" type="number" step="any" value="${esc(s.usd_huf)}"></label>
       <label>Kérés / perc / felhasználó <input id="s-rate" type="number" value="${esc(s.rate_per_min)}"></label>
       <label>Havi költségplafon (USD, 0 = nincs) <input id="s-bud" type="number" step="any" value="${esc(s.monthly_budget_usd)}"></label>
+      <label>Menüchat: ingyenes üzenetek beszélgetésenként (az első üzenet fogyaszt 1 egységet a heti keretből, a többi nem; alap: 8) <input id="s-chat" type="number" min="1" max="30" value="${esc(s.chat_messages_per_conversation || '8')}" style="width:5em"></label>
       <label>Napló megőrzése (nap) <input id="s-ret" type="number" value="${esc(s.retention_days)}"></label>
       <label>Kivezetés-jelzés küszöbei (nap) <input id="s-warn" value="${esc(s.retire_warn_days)}" size="10"></label>
       <label>Modell-lista és árak frissítése (naponként; alap: 7) <input id="s-sync" type="number" min="1" max="30" value="${esc(s.sync_interval_days || '7')}" style="width:5em"></label></div>
