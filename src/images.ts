@@ -283,6 +283,11 @@ async function toImage(out: any): Promise<Generated> {
   return { bytes, mime };
 }
 
+export async function logImageReject(env: Env, id: { principalId: string; planId: string }, code: string): Promise<void> {
+  await env.DB.prepare("INSERT INTO usage_log (ts, request_id, attempt, final, principal_id, plan_id, task_id, provider_id, model, ok, http_status, error_class, in_tokens, out_tokens, cost_usd_micro, latency_ms) VALUES (?, ?, 1, 1, ?, ?, 'recipe_image', 'workers-ai', NULL, 0, 0, ?, 0, 0, 0, 0)")
+    .bind(Date.now(), crypto.randomUUID(), id.principalId, id.planId, code).run().catch(() => {});
+}
+
 async function logImage(env: Env, o: { requestId: string; principalId: string | null; planId: string | null; model: string; ok: boolean; err?: string; cost: number; latency: number }) {
   await env.DB.prepare(
     `INSERT INTO usage_log (ts, request_id, attempt, final, principal_id, plan_id, task_id, provider_id, model, ok, http_status, error_class, in_tokens, out_tokens, cost_usd_micro, latency_ms)

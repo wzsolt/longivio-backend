@@ -6,7 +6,7 @@ import { executeTask } from './router.ts';
 import { cleanRecipe, offTopicMessage, precheckInput, ruleViolations } from './guard.ts';
 import { cacheRecipes, sanitizeParams } from './recipes.ts';
 import { chatUserJson, finalizeChat, parseChat } from './chat.ts';
-import { checkImageInput, imageSettings, parseImageInput, recipeImage } from './images.ts';
+import { logImageReject, checkImageInput, imageSettings, parseImageInput, recipeImage } from './images.ts';
 import { getSetting } from './settings.ts';
 import { errorJson, json, nextWeekStart, weekKey } from './util.ts';
 import type { FetchFn } from './providers/index.ts';
@@ -402,16 +402,17 @@ async function runImage(req: Request, env: Env, bodyBytes: Uint8Array): Promise<
   let body: any;
   try { body = JSON.parse(new TextDecoder().decode(bodyBytes)); } catch { return errorJson(400, 'bad_json', 'érvénytelen JSON'); }
   const inp = parseImageInput(body);
-  if (!inp) return errorJson(400, 'bad_request', 'cím és hozzávalók szükségesek');
+  if (!inp) { await logImageReject(env, id, 'bad_request'); return errorJson(400, 'bad_request', 'cím és hozzávalók szükségesek'); }
   const ms = Date.now();
   if (!checkImageInput(inp)) {
+    await logImageReject(env, id, 'off_topic');
     const al = await getAllowance(env, id.principalId, id.planId, 'recipe_image', ms);
     return json({ error: { code: 'off_topic', message: offTopicMessage(inp.language) }, remaining: remainingOf(al, ms) }, 422);
   }
   // A képkérés külön számlálóval fut: egy heti terv mentése egyszerre akár 8-10 képkérést is jelent.
   const imgPerMin = parseInt(await getSetting(env, 'image_rate_per_min', '20'), 10);
-  const recentImgs = (await env.DB.prepare("SELECT COUNT(*) AS n FROM usage_log WHERE principal_id = ? AND task_id = 'recipe_image' AND ts > ?").bind(id.principalId, ms - 60_000).first<{ n: number }>())?.n ?? 0;
-  if (imgPerMin > 0 && recentImgs >= imgPerMin) return errorJson(429, 'rate_limited', 'túl sok kérés, várj egy percet');
+  const recentImgs = (await env.DB.prepare("SELECT COUNT(*) AS n FROM usage_log WHERE principal_id = ? AND task_id = 'recipe_image' AND (error_class IS NULL OR error_class NOT IN ('rate_limited','quota_exceeded','off_topic','bad_request')) AND ts > ?").bind(id.principalId, ms - 60_000).first<{ n: number }>())?.n ?? 0;
+  if (imgPerMin > 0 && recentImgs >= imgPerMin) { await logImageReject(env, id, 'rate_limited'); return errorJson(429, 'rate_limited', 'túl sok kérés, várj egy percet'); }
   const requestId = crypto.randomUUID();
   const reservation = await reserve(env, id.principalId, id.planId, 'recipe_image', ms);
   if (!reservation) {
@@ -419,6 +420,7 @@ async function runImage(req: Request, env: Env, bodyBytes: Uint8Array): Promise<
     const ex = await recipeImage(env, inp, { principalId: id.principalId, planId: id.planId, requestId, onlyExisting: true });
     const a = await getAllowance(env, id.principalId, id.planId, 'recipe_image', ms);
     if (ex.ok) return json({ data: { image: ex.image, shared: ex.shared }, request_id: requestId, remaining: remainingOf(a, ms), charged: false });
+    await logImageReject(env, id, 'quota_exceeded');
     return json({ error: { code: 'quota_exceeded', message: 'elfogyott a heti keret' }, remaining: remainingOf(a, ms) }, 402);
   }
   const r = await recipeImage(env, inp, { principalId: id.principalId, planId: id.planId, requestId });
@@ -426,6 +428,7 @@ async function runImage(req: Request, env: Env, bodyBytes: Uint8Array): Promise<
   const a = await getAllowance(env, id.principalId, id.planId, 'recipe_image', ms);
   if (!r.ok) {
     if (r.code === 'image_disabled') return errorJson(503, 'image_disabled', 'a receptkép funkció jelenleg ki van kapcsolva');
+    await logImageReject(env, id, r.code);
     return errorJson(503, 'image_unavailable', 'a képkészítés most nem érhető el, nem vontunk le keretet');
   }
   return json({ data: { image: r.image, shared: r.shared }, request_id: requestId, remaining: remainingOf(a, ms), charged: r.charged });
