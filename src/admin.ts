@@ -8,7 +8,7 @@ import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts'
 import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
 import { errorJson, json } from './util.ts';
-import { b64decode, checkImageInput, estimateCostMicro, imageSettings, imageUsageToday, parseImageInput, recipeImage } from './images.ts';
+import { IMAGE_MODELS, b64decode, checkImageInput, estimateCostMicro, imageSettings, imageUsageToday, parseImageInput, recipeImage } from './images.ts';
 
 const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'sync_interval_days', 'litellm_url', 'open_pro_for_attested', 'allow_sandbox_receipts', 'allow_dev_attest', 'chat_messages_per_conversation', 'recipe_image_enabled', 'image_model', 'image_width', 'image_height', 'image_daily_max', 'image_daily_usd', 'image_store_max'];
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -185,7 +185,8 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         const cfg = await imageSettings(env); const use = await imageUsageToday(env);
         const list = (await db.prepare('SELECT fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro FROM recipe_images ORDER BY created_at DESC LIMIT 200').all()).results;
         const tot = await db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS b FROM recipe_images').first<{ n: number; b: number }>();
-        return json({ settings: cfg, today: { count: use.count, cost_usd: use.costMicro / 1e6 }, est_cost_usd: estimateCostMicro(cfg.width, cfg.height) / 1e6,
+        return json({ settings: cfg, today: { count: use.count, cost_usd: use.costMicro / 1e6 }, est_cost_usd: estimateCostMicro(cfg.width, cfg.height, cfg.model) / 1e6,
+          models: IMAGE_MODELS.map((m) => ({ id: m.id, label: m.label, note: m.note, paid: m.paid, est_usd: m.micro(cfg.width, cfg.height) / 1e6 })),
           ai_binding: !!env.AI || env.IMAGE_MOCK === '1', stored: { count: tot?.n ?? 0, bytes: tot?.b ?? 0 }, images: list });
       }
       if (seg.length === 1 && method === 'POST') {   // próbakép: a funkció-kapcsolótól függetlenül, a napi korláton belül
@@ -356,6 +357,7 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         return json(out);
       }
       if (method === 'PUT') {
+        if (body.image_model != null && !IMAGE_MODELS.some((m) => m.id === body.image_model)) return errorJson(400, 'bad_model', 'ismeretlen képmodell');
         for (const [k, v] of Object.entries(body)) if (SETTING_KEYS.includes(k)) await setSetting(env, k, String(v));
         await audit(env, who, 'settings.update', body);
         return json({ ok: true });

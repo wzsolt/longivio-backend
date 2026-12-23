@@ -51,7 +51,7 @@ export async function release(env: Env, principalId: string, taskId: string, ms:
 }
 
 export async function recentRequestCount(env: Env, principalId: string, ms: number): Promise<number> {
-  const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM usage_log WHERE principal_id = ? AND final = 1 AND ts > ?')
+  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM usage_log WHERE principal_id = ? AND final = 1 AND task_id != 'recipe_image' AND ts > ?")
     .bind(principalId, ms - 60_000).first<{ n: number }>();
   return r?.n ?? 0;
 }

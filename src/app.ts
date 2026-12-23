@@ -408,8 +408,10 @@ async function runImage(req: Request, env: Env, bodyBytes: Uint8Array): Promise<
     const al = await getAllowance(env, id.principalId, id.planId, 'recipe_image', ms);
     return json({ error: { code: 'off_topic', message: offTopicMessage(inp.language) }, remaining: remainingOf(al, ms) }, 422);
   }
-  const perMin = parseInt(await getSetting(env, 'rate_per_min', '6'), 10);
-  if (perMin > 0 && (await recentRequestCount(env, id.principalId, ms)) >= perMin) return errorJson(429, 'rate_limited', 'túl sok kérés, várj egy percet');
+  // A képkérés külön számlálóval fut: egy heti terv mentése egyszerre akár 8-10 képkérést is jelent.
+  const imgPerMin = parseInt(await getSetting(env, 'image_rate_per_min', '20'), 10);
+  const recentImgs = (await env.DB.prepare("SELECT COUNT(*) AS n FROM usage_log WHERE principal_id = ? AND task_id = 'recipe_image' AND ts > ?").bind(id.principalId, ms - 60_000).first<{ n: number }>())?.n ?? 0;
+  if (imgPerMin > 0 && recentImgs >= imgPerMin) return errorJson(429, 'rate_limited', 'túl sok kérés, várj egy percet');
   const requestId = crypto.randomUUID();
   const reservation = await reserve(env, id.principalId, id.planId, 'recipe_image', ms);
   if (!reservation) {
