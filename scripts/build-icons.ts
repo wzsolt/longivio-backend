@@ -1,7 +1,7 @@
 // Font Awesome Free (CC BY 4.0) ikonok kigyűjtése az admin felülethez: nincs külső CDN, csak a használt ikonok kerülnek a csomagba.
 import { readFileSync, writeFileSync } from 'node:fs';
 const NAMES = ['floppy-disk', 'trash-can', 'plus', 'arrows-rotate', 'key', 'plug', 'power-off', 'check', 'eye-slash', 'play', 'folder-open', 'file-export', 'file-csv', 'right-from-bracket',
-  'gauge-high', 'microchip', 'list-check', 'scale-balanced', 'sliders', 'list', 'utensils', 'gear', 'bell', 'rotate-left', 'xmark', 'arrow-left', 'arrow-right', 'magnifying-glass', 'circle-check', 'circle-info', 'eye', 'angles-down'];
+  'gauge-high', 'microchip', 'list-check', 'scale-balanced', 'sliders', 'list', 'utensils', 'gear', 'bell', 'rotate-left', 'xmark', 'arrow-left', 'arrow-right', 'magnifying-glass', 'circle-check', 'circle-info', 'eye', 'angles-down', 'pen-to-square', 'file-lines'];
 const dir = 'node_modules/@fortawesome/fontawesome-free/svgs/solid/';
 const ver = JSON.parse(readFileSync('node_modules/@fortawesome/fontawesome-free/package.json', 'utf8')).version;
 const icons: Record<string, [number, string]> = {};

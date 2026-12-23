@@ -186,3 +186,6 @@ tr.prov td:first-child{min-width:130px}
 
 .chip.active{background:var(--accent);color:#08140a;border-color:var(--accent)}
 .chip.active .muted{color:#1d3a22}
+.icon-btn .ic,.icon-btn svg{pointer-events:none}
+.icon-btn:not(.danger):hover{background:rgba(95,163,52,.16);color:var(--accent)}
+td.act .icon-btn{margin-left:2px}

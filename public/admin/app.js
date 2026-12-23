@@ -61,6 +61,9 @@ function openModal({ title, html, wide = false, onMount }) {
   return { box, close };
 }
 
+/** Közös ikongomb a táblázatok műveleteihez: tooltip + képernyőolvasó név; ugyanaz a művelet mindenhol ugyanazt az ikont kapja. */
+const IB = { edit: ['pen-to-square', 'Szerkesztés'], test: ['plug', 'Kapcsolat és modell-lista teszt'], add: ['plus', 'Hozzáadás'], approve: ['check', 'Jóváhagyás'], hide: ['eye-slash', 'Elrejtés'], del: ['trash-can', 'Törlés', 'danger'], open: ['folder-open', 'Megnyitás'], go: ['play', 'Folytatás'], view: ['file-lines', 'Válasz megnyitása'], save: ['floppy-disk', 'Mentés'] };
+const ib = (kind, attrs = '', label) => { const [i, l, c] = IB[kind]; const t = label || l; return `<button type="button" class="icon-btn ${c || ''}" ${attrs} title="${esc(t)}" aria-label="${esc(t)}">${ic(i)}</button>`; };
 const ic = (n) => { const i = window.IC?.[n]; return i ? `<svg class="ic" viewBox="0 0 ${i[0]} 512" aria-hidden="true" focusable="false"><path fill="currentColor" d="${i[1]}"/></svg>` : ''; };
 const BTN_ICONS = [[/Kulcs törlése|Töröl|Törlés/, 'trash-can'], [/Hiba törlése|Újra ?engedélyez|Újrafuttat/, 'rotate-left'], [/Kulcs mentése|Mentés/, 'floppy-disk'], [/Kulcs megadása/, 'key'],
   [/frissít|Frissít|Betölt/, 'arrows-rotate'], [/Hozzáadás|Felvesz|Új /, 'plus'], [/Teszt|Kapcsolat/, 'plug'], [/Bekapcsol|Kikapcsol/, 'power-off'], [/Jóváhagy/, 'check'],
@@ -212,7 +215,7 @@ async function pageProviders() {
     ${list.map((p) => `<tr class="prov" data-id="${esc(p.id)}"><td><strong>${esc(p.name)}</strong>${['openai', 'anthropic', 'gemini', 'openrouter'].includes(p.id) ? '' : ` <span class="muted">(${esc(p.id)} · ${esc(p.kind)})</span>`}</td>
       <td>${provBadge(p)}${p.status_detail ? `<div class="muted">${esc(p.status_detail)}</div>` : ''}<div class="res muted"></div></td>
       <td>${p.has_key ? '•••• ' + esc(p.key_last4 || '') : '<span class="muted">nincs beállítva</span>'}</td><td class="muted" title="${esc(p.base_url)}">${esc(p.base_url.replace(/^https?:\/\//, ''))}</td>
-      <td class="act"><label class="row" style="margin:0;display:inline-flex" title="Be/ki"><input type="checkbox" class="switch tg" ${p.enabled ? 'checked' : ''} aria-label="Bekapcsolva"></label> <button data-a="test">Teszt</button> <button data-a="edit">Szerkesztés</button></td></tr>`).join('')}</table></div>
+      <td class="act"><label class="row" style="margin:0;display:inline-flex" title="Be/ki"><input type="checkbox" class="switch tg" ${p.enabled ? 'checked' : ''} aria-label="Bekapcsolva"></label> ${ib('test', 'data-a="test"')} ${ib('edit', 'data-a="edit"')}</td></tr>`).join('')}</table></div>
     <div class="row"><button id="np-open" class="primary">Új OpenAI-kompatibilis szolgáltató</button></div>`;
   view.querySelectorAll('.prov').forEach((el) => {
     const id = el.dataset.id; const res = $('.res', el);
@@ -254,14 +257,14 @@ async function pageModels() {
     ${keyed.length ? '' : '<div class="panel" style="border-color:var(--warn)"><strong>Előbb adj meg egy API-kulcsot.</strong> Kulcs nélkül nincs modell-lista. <a href="#/providers">Kulcs megadása →</a></div>'}
     <h2>Modell hozzáadása</h2>
     <div class="panel"><div class="row"><input id="ms-q" type="search" placeholder="Keress a modellek közt: pl. claude, gpt, gemini, haiku" style="flex:1;min-width:220px" autocomplete="off" ${keyed.length ? '' : 'disabled'}><button id="ms-refresh" ${keyed.length ? '' : 'disabled'}>Lista frissítése</button></div>
-      ${vendors.length ? `<div class="row chips">${vendors.map((v) => `<button class="chip" data-vendor="${esc(v.vendor)}/">${esc(v.vendor)} <span class="muted">${v.n}</span></button>`).join('')}</div>` : ''}
+      ${vendors.length ? `<div class="row chips">${vendors.map((v) => `<button class="chip" data-vendor="${esc(v.vendor)}">${esc(v.vendor)} <span class="muted">${v.n}</span></button>`).join('')}</div>` : ''}
       <div id="ms-info" class="muted">${keyed.length ? (total ? stats.map((x) => `${esc(x.provider_name)}: ${x.n} modell elérhető`).join(' · ') + '. Válassz gyártót, vagy írj be egy nevet.' : 'A modell-lista még üres.') : ''}</div>
       <div id="ms-res"></div></div>
     <h2>Felvett modellek (${models.length})</h2>
     <div class="panel scroll"><table><tr><th>Modell</th><th>Szolgáltató</th><th>Állapot</th><th class="n">Ár (be / ki, USD/1M)</th><th>Kivezetés</th><th class="act">Műveletek</th></tr>
     ${models.map((m) => `<tr class="mrow" data-id="${m.id}"><td><strong>${esc(m.model)}</strong>${m.label ? `<div class="muted">${esc(m.label)}</div>` : ''}</td><td><span class="badge">${esc(m.provider_name)}</span></td>
       <td>${stBadge(m.status)}${m.lifecycle === 'deprecated' ? ' <span class="badge warn">kivezetés alatt</span>' : ''}${m.status_detail ? `<div class="muted">${esc(m.status_detail)}</div>` : ''}</td>
-      <td class="n">$${+m.price_in.toFixed(4)} / $${+m.price_out.toFixed(4)}</td><td class="muted">${retireTxt(m)}</td><td class="act"><button data-a="edit">Szerkesztés</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Még nincs felvett modell. Keress fent, és nyomd meg a „Hozzáadás" gombot.</td></tr>'}</table></div>`;
+      <td class="n">$${+m.price_in.toFixed(4)} / $${+m.price_out.toFixed(4)}</td><td class="muted">${retireTxt(m)}</td><td class="act">${ib('edit', 'data-a="edit"')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Még nincs felvett modell. Keress fent, és nyomd meg a „Hozzáadás" gombot.</td></tr>'}</table></div>`;
   view.querySelectorAll('.mrow').forEach((el) => el.addEventListener('click', (e) => {
     const a = e.target.dataset?.a; const id = el.dataset.id; if (!a) return;
     if (a !== 'edit') return;
@@ -282,7 +285,7 @@ async function pageModels() {
   const S = mdlState;   // a keresés és a gyártó-szűrők állapota oldal-újratöltés (modell felvétele) után is megmarad
   const rowHtml = (c) => `<tr><td>${c.added ? '<span class="badge ok">felvéve</span>' : '<span class="badge">elérhető</span>'}</td><td><strong>${esc(c.model)}</strong>${c.display_name ? `<div class="muted">${esc(c.display_name)}</div>` : ''}</td><td><span class="badge">${esc(c.provider_name)}</span></td>
         <td class="n">${c.price_in != null ? '$' + (+c.price_in.toFixed(3)) + ' be / $' + (+c.price_out.toFixed(3)) + ' ki' : '<span class="muted">ár: később</span>'}</td>
-        <td class="act">${c.added ? '' : `<button class="primary" data-add="${esc(c.provider_id)}|${esc(c.model)}" data-price="${c.price_in != null ? '$' + (+c.price_in.toFixed(3)) + ' be / $' + (+c.price_out.toFixed(3)) + ' ki' : ''}">Hozzáadás</button>`}</td></tr>`;
+        <td class="act">${c.added ? '' : ib('add', `data-add="${esc(c.provider_id)}|${esc(c.model)}" data-price="${c.price_in != null ? '$' + (+c.price_in.toFixed(3)) + ' be / $' + (+c.price_out.toFixed(3)) + ' ki' : ''}"`, 'Modell hozzáadása')}</td></tr>`;
   const search = async (more = false) => {
     const q = $('#ms-q').value.trim(); S.q = q;
     if (!more) { off = 0; if (q.length < 2 && !S.vendors.size) { $('#ms-res').innerHTML = ''; return; } }
@@ -343,10 +346,10 @@ async function pageLimits() {
     <p class="muted">Heti keret csomagonként és feladatonként (naptári hét, hétfő 00:00 UTC-től). A bővítő kredit ezen felül fogy. A kezdőértékek csak helyfoglalók, a végleges számok tulajdonosi döntésre várnak.</p>
     <div class="panel scroll"><table><tr><th>Csomag</th><th>AI elérhető</th>${tasks.map((t) => `<th>${esc(t.label)}</th>`).join('')}<th class="act">Műveletek</th></tr>
     ${pl.plans.map((p) => `<tr data-plan="${esc(p.id)}"><td>${esc(p.label)} <span class="muted">(${esc(p.id)})</span></td><td><input type="checkbox" class="switch en" ${p.ai_enabled ? 'checked' : ''}></td>
-      ${tasks.map((t) => `<td><input type="number" min="0" max="1000" data-t="${esc(t.id)}" value="${lim(p.id, t.id)}"></td>`).join('')}<td class="act"><button class="primary" data-a="save">Mentés</button></td></tr>`).join('')}</table></div>
+      ${tasks.map((t) => `<td><input type="number" min="0" max="1000" data-t="${esc(t.id)}" value="${lim(p.id, t.id)}"></td>`).join('')}<td class="act">${ib('save', 'data-a="save"', 'Sor mentése')}</td></tr>`).join('')}</table></div>
     <h2>App Store termékek</h2>
     <div class="panel scroll"><table><tr><th>Termékazonosító</th><th>Típus</th><th>Csomag</th><th class="n">Kredit</th><th class="act">Műveletek</th></tr>
-    ${products.map((p) => `<tr><td>${esc(p.product_id)}</td><td>${p.kind === 'subscription' ? 'előfizetés' : 'kredit-csomag'}</td><td>${esc(p.plan_id || '')}</td><td class="n">${p.credits || ''}</td><td class="act"><button data-del="${esc(p.product_id)}" class="danger">Törlés</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Még nincs termék.</td></tr>'}</table>
+    ${products.map((p) => `<tr><td>${esc(p.product_id)}</td><td>${p.kind === 'subscription' ? 'előfizetés' : 'kredit-csomag'}</td><td>${esc(p.plan_id || '')}</td><td class="n">${p.credits || ''}</td><td class="act">${ib('del', `data-del="${esc(p.product_id)}"`, 'Termék törlése')}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Még nincs termék.</td></tr>'}</table>
       <div class="row"><input id="pp-id" placeholder="product id (App Store Connect)" size="30"><select id="pp-k"><option value="subscription">előfizetés</option><option value="credit_pack">kredit-csomag</option></select>
       <select id="pp-p">${pl.plans.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('')}</select><input id="pp-c" type="number" placeholder="kredit" min="0"><button id="pp-add" class="primary">Mentés</button></div></div>`;
   view.querySelectorAll('tr[data-plan]').forEach((tr) => tr.addEventListener('click', (e) => {
@@ -413,7 +416,7 @@ async function pageRecipes(offset = 0) {
     <div class="panel scroll"><table><tr><th>Létrehozva</th><th>Cím</th><th>Étkezés</th><th class="n">Adag / perc</th><th>Címkék</th><th>Allergén-csoport</th><th>Paraméterek</th><th>Állapot</th><th class="act">Műveletek</th></tr>
     ${r.rows.map((x) => `<tr data-id="${x.id}"><td>${when(x.created_at)}</td><td><a href="#" data-open="${x.id}">${esc(x.title)}</a></td><td>${esc(txList('meal_types', x.meal_types))}</td><td class="n">${x.servings ?? '–'} / ${x.time_minutes ?? '–'}</td><td>${esc(txList('tags', x.tags))}</td><td>${esc(txList('allergens', x.allergen_groups))}</td>
       <td class="muted">${esc(Object.entries(JSON.parse(x.params_json)).filter(([, v]) => (Array.isArray(v) ? v.length : v)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join('/') : v}`).join('; '))}</td>
-      <td>${esc(x.status)}</td><td class="act"><button data-s="approved">Jóváhagy</button> <button data-s="hidden">Elrejt</button> <button data-s="del" class="danger">Töröl</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">Nincs a szűrésnek megfelelő recept.</td></tr>'}</table></div>
+      <td>${esc(x.status)}</td><td class="act">${ib('approve', 'data-s="approved"', 'Jóváhagyás')} ${ib('hide', 'data-s="hidden"', 'Elrejtés')} ${ib('del', 'data-s="del"', 'Recept törlése')}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">Nincs a szűrésnek megfelelő recept.</td></tr>'}</table></div>
     <div class="row"><button id="pv" ${offset === 0 ? 'disabled' : ''}>← Újabbak</button><button id="nx" ${offset + 50 >= r.total ? 'disabled' : ''}>Régebbiek →</button></div>`;
   view.querySelectorAll('[data-f]').forEach((el) => { el.value = rcF[el.dataset.f] || ''; if (el.tagName === 'SELECT') el.onchange = () => { rcF[el.dataset.f] = el.value; pageRecipes(0); }; else el.onkeydown = (ev) => { if (ev.key === 'Enter') $('#rf-go').click(); }; });
   $('#rf-go').onclick = () => { view.querySelectorAll('[data-f]').forEach((el) => { rcF[el.dataset.f] = el.value.trim(); }); pageRecipes(0); };
@@ -467,7 +470,7 @@ async function pageAudit() {
   const [al, au] = await Promise.all([api('/alerts'), api('/audit')]);
   setTimeout(() => view.querySelectorAll('[data-del-alert]').forEach((b) => b.addEventListener('click', () => act(async () => { await api('/alerts/' + b.dataset.delAlert, { method: 'DELETE' }); pageAudit(); }, 'Eltüntetve'))), 0);
   view.innerHTML = `<h1>Riasztások és napló</h1><h2>Riasztások</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Típus</th><th>Részlet</th><th>Értesítve</th><th class="act">Műveletek</th></tr>
-    ${al.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.kind)}</td><td>${esc(a.detail)}</td><td>${a.notified ? 'igen' : 'nem'}</td><td class="act"><button class="icon-btn" data-del-alert="${a.id}" title="Riasztás eltüntetése" aria-label="Riasztás eltüntetése">${ic('trash-can')}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nincs riasztás.</td></tr>'}</table></div>
+    ${al.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.kind)}</td><td>${esc(a.detail)}</td><td>${a.notified ? 'igen' : 'nem'}</td><td class="act"><button class="icon-btn danger" data-del-alert="${a.id}" title="Riasztás eltüntetése" aria-label="Riasztás eltüntetése">${ic('trash-can')}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nincs riasztás.</td></tr>'}</table></div>
     <h2>Admin-műveletek</h2><div class="panel scroll"><table><tr><th>Idő</th><th>Ki</th><th>Mit</th><th>Részlet</th></tr>
     ${au.map((a) => `<tr><td>${when(a.ts)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td class="muted">${esc(a.detail || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Még nincs művelet.</td></tr>'}</table></div>`;
 }
@@ -487,14 +490,14 @@ async function pageCompare() {
   const renderRuns = (list) => {
     $('#cp-runs').innerHTML = list.length ? `<div class="panel scroll"><table><tr><th>Mikor</th><th>Modell</th><th>Kész / összes</th><th>Költség</th><th class="act">Műveletek</th></tr>${list.map((r) => `<tr><td>${when(r.ts)}</td><td>${r.models}</td>
       <td>${r.done + r.errors} / ${r.rows}${r.pending ? ` <span class="badge warn">${r.pending} hátra</span>` : ''}${r.errors ? ` <span class="badge bad">${r.errors} hiba</span>` : ''}</td><td>${usdTxt(r.cost_micro)}</td>
-      <td class="act"><button data-open="${esc(r.run_id)}" title="Futás megnyitása">Megnyitás</button>${r.pending && active !== r.run_id ? ` <button class="primary" data-go="${esc(r.run_id)}">Folytatás</button>` : ''} <button class="danger" data-delrun="${esc(r.run_id)}" title="A futás és minden eredménye végleg törlődik">Törlés</button></td></tr>`).join('')}</table></div>` : '<p class="muted">Még nem volt futás.</p>';
+      <td class="act">${ib('open', `data-open="${esc(r.run_id)}"`, 'Futás megnyitása')}${r.pending && active !== r.run_id ? ` ${ib('go', `data-go="${esc(r.run_id)}"`, 'Futás folytatása')}` : ''} ${ib('del', `data-delrun="${esc(r.run_id)}"`, 'Futás törlése (az összes eredmény végleg törlődik)')}</td></tr>`).join('')}</table></div>` : '<p class="muted">Még nem volt futás.</p>';
   };
   const refreshRuns = async () => renderRuns(await api('/compare/runs'));
   const detail = (r) => {
     const checks = r.checks_json ? JSON.parse(r.checks_json) : [];
     return `<tr><td>${esc(r.provider)}/${esc(r.model)}</td><td>${esc(r.case_id)}</td><td>${r.status === 'pending' ? '<span class="badge warn">vár</span>' : r.status === 'error' ? badge('hiba') + ' ' + esc(r.error || '') : (r.ok ? badge('ok') : badge('figyelem')) + ` ${r.recipes} recept`}</td>
       <td>${r.latency_ms != null ? (r.latency_ms / 1000).toFixed(1) + ' mp' : ''}</td><td>${r.in_tokens != null ? r.in_tokens + ' / ' + r.out_tokens : ''}</td><td>${r.status === 'pending' ? '' : usdTxt(r.cost_micro)}</td>
-      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `<button data-ans="${r.id}">Válasz megnyitása</button>` : ''}</td><td class=\"act\"><button class=\"icon-btn\" data-delrow=\"${r.id}\" title=\"Eredmény törlése\" aria-label=\"Eredmény törlése\">${ic('trash-can')}</button></td></tr>`;
+      <td>${checks.map((c) => `<div>${c.ok ? '✓' : '✗'} ${esc(c.name)}${c.detail ? ' <span class="muted">(' + esc(c.detail) + ')</span>' : ''}</div>`).join('')}${r.text ? `${ib('view', `data-ans="${r.id}"`, 'Válasz megnyitása')}` : ''}</td><td class=\"act\"><button class=\"icon-btn danger\" data-delrow=\"${r.id}\" title=\"Eredmény törlése\" aria-label=\"Eredmény törlése\">${ic('trash-can')}</button></td></tr>`;
   };
   const showRun = async (run_id) => {
     const rows = await api('/compare/runs/' + encodeURIComponent(run_id));
