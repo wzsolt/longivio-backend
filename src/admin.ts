@@ -2,6 +2,7 @@ import type { Env, ProviderRow } from './types.ts';
 import { decryptSecret, encryptSecret } from './crypto.ts';
 import { verifyAdmin } from './auth.ts';
 import { runSelfTest, type SelfKind } from './selftest.ts';
+import { ALLERGEN_LABELS, MEAL_LABELS, TAG_LABELS } from './taxonomy.ts';
 import { COMPARE_CASES, planCompare, runCompareRow } from './compare.ts';
 import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts';
 import { audit, getSetting, setSetting } from './settings.ts';
@@ -29,6 +30,7 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       return json({ kind, reps, ok: true });
     }
 
+    if (path === '/taxonomy' && method === 'GET') return json({ meal_types: MEAL_LABELS, tags: TAG_LABELS, allergens: ALLERGEN_LABELS });
     if (path === '/compare/cases' && method === 'GET') return json(COMPARE_CASES.map(({ id, label }) => ({ id, label })));
     if (path === '/compare/plan' && method === 'POST') {
       const cap = Math.min(Math.max(Number(body.cap_usd) || 0.5, 0.01), 20);
@@ -272,11 +274,27 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
     // --- Receptgyorsítótár ---
     if (seg[0] === 'recipes') {
       if (method === 'GET' && seg.length === 1) {
-        const st = url.searchParams.get('status');
-        const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50', 10) || 50, 200), offset = parseInt(url.searchParams.get('offset') ?? '0', 10) || 0;
-        const rows = await db.prepare(`SELECT id, created_at, language, title, meal_types, tags, diet, allergen_groups, params_json, provider_id, model, status, uses
-            FROM recipes ${st ? 'WHERE status = ?' : ''} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...(st ? [st] : []), limit, offset).all();
-        const total = await db.prepare(`SELECT COUNT(*) AS n FROM recipes ${st ? 'WHERE status = ?' : ''}`).bind(...(st ? [st] : [])).first<{ n: number }>();
+        const sp = url.searchParams;
+        const limit = Math.min(parseInt(sp.get('limit') ?? '50', 10) || 50, 200), offset = parseInt(sp.get('offset') ?? '0', 10) || 0;
+        const where: string[] = [], args: unknown[] = [];
+        const like = (s: string) => '%' + s.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+        const eq = (col: string, key: string) => { const v = sp.get(key); if (v) { where.push(`${col} = ?`); args.push(v); } };
+        eq('status', 'status'); eq('language', 'language'); eq('provider_id', 'provider'); eq('model', 'model');
+        for (const [col, key] of [['meal_types', 'meal'], ['tags', 'tag'], ['diet', 'diet'], ['allergen_groups', 'allergen']] as const) {
+          const v = sp.get(key); if (v) { where.push(`${col} LIKE ? ESCAPE '\\'`); args.push(like('"' + v + '"')); }
+        }
+        const avoid = sp.get('avoid');   // olyan recept, amely NEM tartalmazza ezt az allergéncsoportot
+        if (avoid) { where.push("allergen_groups NOT LIKE ? ESCAPE '\\'"); args.push(like('"' + avoid + '"')); }
+        const refined = sp.get('refined'); if (refined === '1') where.push("params_json LIKE '%refined_by%'"); if (refined === '0') where.push("params_json NOT LIKE '%refined_by%'");
+        const sv = parseInt(sp.get('servings') ?? '', 10); if (sv) { where.push("json_extract(params_json, '$.servings') = ?"); args.push(sv); }
+        const mm = parseInt(sp.get('max_minutes') ?? '', 10); if (mm) { where.push("json_extract(recipe_json, '$.time_minutes') <= ?"); args.push(mm); }
+        const q = (sp.get('q') ?? '').trim().slice(0, 80);   // szabad szöveg: cím, hozzávalók, lépések, címkék, paraméterek
+        if (q) for (const w of q.split(/\s+/).slice(0, 5)) { where.push("(title LIKE ? ESCAPE '\\' OR recipe_json LIKE ? ESCAPE '\\' OR params_json LIKE ? ESCAPE '\\')"); args.push(like(w), like(w), like(w)); }
+        const W = where.length ? 'WHERE ' + where.join(' AND ') : '';
+        const rows = await db.prepare(`SELECT id, created_at, language, title, meal_types, tags, diet, allergen_groups, params_json, provider_id, model, status, uses,
+            json_extract(recipe_json, '$.time_minutes') AS time_minutes, json_extract(recipe_json, '$.servings') AS servings
+            FROM recipes ${W} ORDER BY id DESC LIMIT ? OFFSET ?`).bind(...args, limit, offset).all();
+        const total = await db.prepare(`SELECT COUNT(*) AS n FROM recipes ${W}`).bind(...args).first<{ n: number }>();
         return json({ rows: rows.results, total: total?.n ?? 0 });
       }
       const id = parseInt(seg[1] ?? '', 10);

@@ -25,5 +25,6 @@ export async function purgeOld(env: Env): Promise<void> {
   const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'retention_days'").first<{ value: string }>();
   const days = parseInt(r?.value ?? '395', 10) || 395;
   await env.DB.prepare('DELETE FROM usage_log WHERE ts < ?').bind(Date.now() - days * 86400000).run();
+  await env.DB.prepare('DELETE FROM chat_chains WHERE created_at < ?').bind(Date.now() - 2 * 86400000).run();
   await env.DB.prepare('DELETE FROM refine_chains WHERE created_at < ?').bind(Date.now() - 30 * 86400000).run();
 }

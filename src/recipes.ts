@@ -1,3 +1,4 @@
+import { normalizeTags } from './taxonomy.ts';
 import type { Env } from './types.ts';
 import { sha256Hex } from './crypto.ts';
 
@@ -28,7 +29,7 @@ export function sanitizeParams(p: any): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   out.meal_types = strList(p?.meal_types, MEAL_TYPES);
   out.avoid_groups = strList(p?.avoid_groups, ALLERGEN_GROUPS, 14);
-  out.tags = strList(p?.tags, undefined, 10);
+  out.tags = normalizeTags(p?.tags);
   out.diet = strList(p?.diet, undefined, 5);
   if (Number.isInteger(p?.servings) && p.servings > 0 && p.servings <= 20) out.servings = p.servings;
   if (Number.isInteger(p?.max_minutes) && p.max_minutes > 0 && p.max_minutes <= 600) out.max_minutes = p.max_minutes;
@@ -63,7 +64,7 @@ export async function cacheRecipes(env: Env, data: any, params: any, language: s
       `INSERT OR IGNORE INTO recipes (created_at, fingerprint, language, title, recipe_json, meal_types, tags, diet, allergen_groups,
          params_json, provider_id, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(Date.now(), fp, language, r.title.slice(0, 200), JSON.stringify(r),
-      JSON.stringify(strList(r.meal_types, MEAL_TYPES)), JSON.stringify(strList(r.tags, undefined, 10)),
+      JSON.stringify(strList(r.meal_types, MEAL_TYPES)), JSON.stringify(normalizeTags(r.tags)),
       JSON.stringify(clean.diet), JSON.stringify(strList(r.contains_allergen_groups, ALLERGEN_GROUPS, 14)),
       JSON.stringify(clean), provider, model).run();
     saved += res.meta.changes;

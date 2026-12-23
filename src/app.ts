@@ -5,6 +5,7 @@ import { getAllowance, recentRequestCount, release, reserve } from './quota.ts';
 import { executeTask } from './router.ts';
 import { cleanRecipe, offTopicMessage, precheckInput, ruleViolations } from './guard.ts';
 import { cacheRecipes, sanitizeParams } from './recipes.ts';
+import { chatUserJson, finalizeChat, parseChat } from './chat.ts';
 import { getSetting } from './settings.ts';
 import { errorJson, json, nextWeekStart, weekKey } from './util.ts';
 import type { FetchFn } from './providers/index.ts';
@@ -17,6 +18,7 @@ export async function handleApp(req: Request, env: Env, url: URL, ctx: Execution
   if (req.method === 'GET' && url.pathname === '/v1/recipes/cached') return cachedRecipes(req, env, url, body);
   const m = url.pathname.match(/^\/v1\/ai\/([a-z_]+)$/);
   if (m && req.method === 'POST' && m[1] === 'recipe_refine') return runRefine(req, env, body, fetchFn);
+  if (m && req.method === 'POST' && m[1] === 'menu_chat') return runChat(req, env, body, ctx, fetchFn);
   if (m && req.method === 'POST') return runTask(req, env, m[1]!, ctx, body, fetchFn);
   return errorJson(404, 'not_found', 'ismeretlen végpont');
 }
@@ -270,4 +272,117 @@ async function cachedRecipes(req: Request, env: Env, url: URL, body: Uint8Array)
   }).slice(0, limit).map((r) => ({ id: r.id, recipe: JSON.parse(r.recipe_json) }));
   // Figyelem: az allergén-csoportot a modell állítja; az appnak a saját determinisztikus ellenőrzését is le kell futtatnia.
   return json({ recipes: out, note: 'allergen_groups_unverified' });
+}
+
+
+type ChatOutcome = { ok: true; payload: any } | { ok: false; status: number; body: any };
+
+/**
+ * Menüchat: a beszélgetés előzményét és a környezetet (menü, saját receptek, beállítások) az app küldi, a szerver nem tárolja.
+ * Elszámolás: az első üzenet 1 egységet fogyaszt a menu_chat keretből, a beszélgetés további üzenetei (chat_ref) a megadott darabszámig ingyenesek.
+ * SSE-nél a válasz szövege darabokban érkezik (delta), a végén a teljes, szűrt eredmény (final).
+ */
+async function runChat(req: Request, env: Env, bodyBytes: Uint8Array, ctx: ExecutionContext, fetchFn?: FetchFn): Promise<Response> {
+  if ((await getSetting(env, 'ai_enabled', '1')) !== '1') return errorJson(503, 'ai_disabled', 'az AI jelenleg ki van kapcsolva');
+  const id = await authenticateApp(req, env, bodyBytes);
+  if (id instanceof Response) return id;
+  const task = await env.DB.prepare("SELECT * FROM tasks WHERE id = 'menu_chat'").first<TaskRow>();
+  if (!task) return errorJson(404, 'unknown_task', 'ismeretlen feladat');
+  let body: any;
+  try { body = JSON.parse(new TextDecoder().decode(bodyBytes)); } catch { return errorJson(400, 'bad_json', 'érvénytelen JSON'); }
+  const inp = parseChat(body);
+  if ('error' in inp) return errorJson(400, 'bad_request', inp.error);
+  const user = chatUserJson(inp);
+  if (user.length > task.max_input_chars) return errorJson(413, 'too_large', 'a kérés túl nagy');
+  const ms = Date.now();
+  if (!precheckInput(inp.user_texts.join('\n'))) {
+    const al = await getAllowance(env, id.principalId, id.planId, 'menu_chat', ms);
+    return json({ error: { code: 'off_topic', message: offTopicMessage(inp.language), field: 'input' }, remaining: remainingOf(al, ms) }, 422);
+  }
+  const budget = parseFloat(await getSetting(env, 'monthly_budget_usd', '0'));
+  if (budget > 0) {
+    const d = new Date(); const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    const r = await env.DB.prepare('SELECT COALESCE(SUM(cost_usd_micro),0) AS c FROM usage_log WHERE ts >= ?').bind(start).first<{ c: number }>();
+    if ((r?.c ?? 0) / 1e6 >= budget) return errorJson(503, 'budget_reached', 'az AI havi keret elfogyott, később próbáld újra');
+  }
+  const perMin = parseInt(await getSetting(env, 'rate_per_min', '6'), 10);
+  if (perMin > 0 && (await recentRequestCount(env, id.principalId, ms)) >= perMin) return errorJson(429, 'rate_limited', 'túl sok kérés, várj egy percet');
+
+  // Elszámolás: meglévő beszélgetésben ingyenes üzenet, különben új beszélgetés = 1 egység.
+  const maxMsgs = parseInt(await getSetting(env, 'chat_messages_per_conversation', '8'), 10) || 8;
+  let chatRef = typeof body?.chat_ref === 'string' ? body.chat_ref.slice(0, 64) : '';
+  let counted = true;
+  if (chatRef) {
+    const r = await env.DB.prepare('UPDATE chat_chains SET messages = messages + 1 WHERE chat_ref = ? AND principal_id = ? AND messages < ?').bind(chatRef, id.principalId, maxMsgs).run();
+    if (r.meta.changes > 0) counted = false;
+  }
+  let reservation: Awaited<ReturnType<typeof reserve>> = null;
+  if (counted) {
+    reservation = await reserve(env, id.principalId, id.planId, 'menu_chat', ms);
+    if (!reservation) {
+      const a = await getAllowance(env, id.principalId, id.planId, 'menu_chat', ms);
+      return json({ error: { code: 'quota_exceeded', message: 'elfogyott a heti keret' }, remaining: remainingOf(a, ms),
+        weekly_limit: a.limit, weekly_used: a.used, credits: a.credits, resets_at: nextWeekStart(ms) }, 402);
+    }
+    chatRef = crypto.randomUUID();
+    await env.DB.prepare('INSERT INTO chat_chains (chat_ref, principal_id, messages, created_at) VALUES (?, ?, 1, ?)').bind(chatRef, id.principalId, ms).run();
+  }
+  let undone = false;
+  const undo = async () => {
+    if (undone) return; undone = true;
+    if (counted && reservation) { await release(env, id.principalId, 'menu_chat', ms, reservation); await env.DB.prepare('DELETE FROM chat_chains WHERE chat_ref = ?').bind(chatRef).run(); }
+    else if (!counted) await env.DB.prepare('UPDATE chat_chains SET messages = messages - 1 WHERE chat_ref = ? AND messages > 1').bind(chatRef).run();
+  };
+  const requestId = crypto.randomUUID();
+
+  const work = async (): Promise<ChatOutcome> => {
+    const res = await executeTask(env, { task, user, requestId, principalId: id.principalId, planId: id.planId, fetchFn });
+    if (!res.ok && res.code === 'off_topic') {
+      // A témán kívüli elutasítás nem fogyaszt keretet; visszaélés ellen naponta az első 5 ingyenes.
+      const d = new Date(ms); const dayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+      const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM usage_log WHERE principal_id = ? AND error_class = 'off_topic' AND final = 1 AND ts >= ?").bind(id.principalId, dayStart).first<{ n: number }>())?.n ?? 0;
+      if (n <= OFF_TOPIC_FREE_PER_DAY) await undo();
+      const al = await getAllowance(env, id.principalId, id.planId, 'menu_chat', ms);
+      return { ok: true, payload: { data: { on_topic: false, reply: offTopicMessage(inp.language), recipes: [], menu_actions: [], dropped: 0 }, chat_ref: chatRef, request_id: requestId, remaining: remainingOf(al, ms) } };
+    }
+    if (!res.ok) { await undo(); return { ok: false, status: 503, body: { error: { code: 'ai_unavailable', message: 'az AI most nem érhető el, nem vontunk le keretet' }, request_id: requestId } }; }
+    const out = finalizeChat(res.data, inp);
+    const a = await getAllowance(env, id.principalId, id.planId, 'menu_chat', ms);
+    const used = (await env.DB.prepare('SELECT messages FROM chat_chains WHERE chat_ref = ?').bind(chatRef).first<{ messages: number }>())?.messages ?? 1;
+    return { ok: true, payload: { data: { on_topic: true, ...out }, chat_ref: chatRef, request_id: requestId, remaining: remainingOf(a, ms), conversation: { messages_used: used, messages_max: maxMsgs } } };
+  };
+
+  if (!(req.headers.get('accept') ?? '').includes('text/event-stream')) {
+    const o = await work().catch(async () => { await undo(); return { ok: false, status: 503, body: { error: { code: 'ai_unavailable', message: 'az AI most nem érhető el, nem vontunk le keretet' } } } as ChatOutcome; });
+    return o.ok ? json(o.payload) : json(o.body, o.status);
+  }
+
+  // SSE: minden esemény `event:` sor + egyetlen soros `data:` sor + üres sor.
+  const { readable, writable } = new TransformStream();
+  const w = writable.getWriter(); const enc = new TextEncoder();
+  const send = (event: string, data: unknown) => w.write(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+  ctx.waitUntil((async () => {
+    let finished = false;
+    const ping = setInterval(() => { send('ping', {}).catch(() => {}); }, 4000);
+    try {
+      await send('start', { chat_ref: chatRef, request_id: requestId });
+      const o = await work();
+      if (!o.ok) { await send('error', o.body.error); finished = true; return; }
+      const reply: string = o.payload.data.reply;
+      const delay = parseInt(await getSetting(env, 'chat_stream_delay_ms', '15'), 10) || 0;
+      for (const piece of reply.match(/\S+\s*/g) ?? []) {
+        // néhány szóból álló darabok, hogy a szöveg folyamatosan íródjon ki
+        await send('delta', { text: piece });
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+      }
+      await send('final', o.payload);
+      finished = true;
+    } catch {
+      if (!finished) { await undo().catch(() => {}); await send('error', { code: 'ai_unavailable', message: 'a kapcsolat megszakadt, nem vontunk le keretet' }).catch(() => {}); }
+    } finally {
+      clearInterval(ping);
+      await w.close().catch(() => {});
+    }
+  })());
+  return new Response(readable, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } });
 }

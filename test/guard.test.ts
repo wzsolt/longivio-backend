@@ -97,3 +97,9 @@ test('étkezés-típus: nyelvfüggetlen kulcsokra képezés', async () => {
   assert.deepEqual(normalizeMealTypes(['Abendessen', 'Beilage', 'cena']).sort(), ['dinner', 'side']);
   assert.deepEqual(normalizeMealTypes('nem lista'), []);
 });
+
+test('címkék: nyelvfüggetlen kulcsokra képezés, ismeretlen kiesik', async () => {
+  const { normalizeTags } = await import('../src/taxonomy.ts');
+  assert.deepEqual(normalizeTags(['gyors', 'Egyszerű', 'valami furcsa', 'family-friendly']).sort(), ['easy', 'family_friendly', 'quick']);
+  assert.deepEqual(normalizeTags(['schnell', 'Eintopf', 'comfort_food']).sort(), ['comfort_food', 'one_pot', 'quick']);
+});

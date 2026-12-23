@@ -330,32 +330,44 @@ async function pageUsage(offset = 0, f = {}) {
 }
 
 // Egy recept teljes megjelenítése (a receptgyorsítótár és az összehasonlítás is ezt használja).
+api('/taxonomy').then((t) => { TX = t; }).catch(() => {});
 const recipeHtml = (r) => {
   const known = new Set(['title', 'servings', 'time_minutes', 'ingredients', 'steps', 'meal_types', 'tags', 'contains_allergen_groups']);
-  const list = (a) => (Array.isArray(a) && a.length ? a.map((x) => `<span class="badge">${esc(x)}</span>`).join(' ') : '<span class="muted">–</span>');
+  const list = (a, g) => (Array.isArray(a) && a.length ? a.map((x) => `<span class="badge" title="${esc(x)}">${esc(g ? txl(g, x) : x)}</span>`).join(' ') : '<span class="muted">–</span>');
   const extra = Object.entries(r).filter(([k, v]) => !known.has(k) && v != null && v !== '' && !(Array.isArray(v) && !v.length));
   return `<div class="panel recipe"><h3 style="margin-top:0">${esc(r.title)}</h3>
     <div class="row"><span>Adag: <strong>${esc(r.servings ?? '?')}</strong></span><span>Idő: <strong>${r.time_minutes != null ? esc(r.time_minutes) + ' perc' : '?'}</strong></span></div>
-    <div class="row"><span class="muted">Étkezés</span> ${list(r.meal_types)}<span class="muted">Címkék</span> ${list(r.tags)}</div>
-    <div class="row"><span class="muted">Allergén-csoportok</span> ${list(r.contains_allergen_groups)}</div>
+    <div class="row"><span class="muted">Étkezés</span> ${list(r.meal_types, 'meal_types')}<span class="muted">Címkék</span> ${list(r.tags, 'tags')}</div>
+    <div class="row"><span class="muted">Allergén-csoportok</span> ${list(r.contains_allergen_groups, 'allergens')}</div>
     <h4>Hozzávalók</h4><table><tr><th>Név</th><th class="n">Mennyiség</th><th>Egység</th></tr>${(r.ingredients || []).map((i) => `<tr><td>${esc(i.name)}</td><td class="n">${esc(i.amount)}</td><td>${esc(i.unit)}</td></tr>`).join('')}</table>
     <h4>Elkészítés</h4><ol>${(r.steps || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
     ${extra.map(([k, v]) => `<div class="muted">${esc(k)}: ${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</div>`).join('')}</div>`;
 };
 const recipesFromText = (t) => { try { const j = JSON.parse(t); return Array.isArray(j.recipes) ? j.recipes : []; } catch { return null; } };
 
-async function pageRecipes(offset = 0, status = '') {
-  const r = await api(`/recipes?limit=50&offset=${offset}${status ? '&status=' + status : ''}`);
+const RC_FILTERS = { q: 'Szabad szöveg (cím, hozzávaló, lépés, címke)', status: '', language: '', meal: '', allergen: '', avoid: '', diet: '', tag: 'Címke', model: 'Modell', refined: '', servings: 'Adag', max_minutes: 'Max. perc' };
+let rcF = {}, TX = null;
+const txl = (g, k) => (TX?.[g]?.[k]?.hu) || k, txList = (g, s) => JSON.parse(s).map((k) => txl(g, k)).join(', ');
+async function pageRecipes(offset = 0) {
+  TX = TX || await api('/taxonomy').catch(() => null);
+  const opt = (g) => Object.entries(TX?.[g] || {}).map(([k, v]) => [k, v.hu]);
+  const qs = Object.entries(rcF).filter(([, v]) => v).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join('');
+  const r = await api(`/recipes?limit=50&offset=${offset}${qs}`);
+  const sel = (k, opts) => `<select data-f="${k}"><option value="">${k === 'status' ? 'minden állapot' : k === 'language' ? 'minden nyelv' : k === 'meal' ? 'minden étkezés' : k === 'tag' ? 'minden címke' : k === 'allergen' ? 'tartalmaz allergént…' : k === 'avoid' ? 'nem tartalmaz…' : k === 'diet' ? 'minden étrend' : 'finomítva is'}</option>${opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>`;
   view.innerHTML = `<h1>Receptgyorsítótár</h1>
-    <p class="muted">Az AI által készített receptek, később másoknak is felkínálhatók. A készítési paraméterek csak felsorolásos (nem személyes) mezők; felhasználóhoz nem köthetők. Az allergén-csoportot a modell állítja, az appnak újra kell ellenőriznie.</p>
-    <div class="row"><select id="rs"><option value="">minden állapot</option><option value="new">új</option><option value="approved">jóváhagyott</option><option value="hidden">elrejtett</option></select><span class="muted">${fmt.format(r.total)} recept</span></div>
-    <div class="panel scroll"><table><tr><th>Létrehozva</th><th>Cím</th><th>Étkezés</th><th>Címkék</th><th>Allergén-csoport</th><th>Paraméterek</th><th>Állapot</th><th></th></tr>
-    ${r.rows.map((x) => `<tr data-id="${x.id}"><td>${when(x.created_at)}</td><td><a href="#" data-open="${x.id}">${esc(x.title)}</a></td><td>${esc(JSON.parse(x.meal_types).join(', '))}</td><td>${esc(JSON.parse(x.tags).join(', '))}</td><td>${esc(JSON.parse(x.allergen_groups).join(', '))}</td>
+    <p class="muted">Az AI által készített receptek, később másoknak is felkínálhatók. A készítési paraméterek csak felsorolásos (nem személyes) mezők; felhasználóhoz nem köthetők. Az allergén-csoportot a modell állítja, az appnak újra kell ellenőriznie. A finomított változatok a „refined_by” paraméterrel jelöltek (a szabad szöveges finomítás nem kerül ide).</p>
+    <div class="panel"><div class="row"><input data-f="q" type="search" placeholder="${RC_FILTERS.q}" style="flex:1;min-width:240px"><button id="rf-go" class="primary">Szűrés</button><button id="rf-clear">Szűrők törlése</button></div>
+    <div class="row">${sel('status', [['new', 'új'], ['approved', 'jóváhagyott'], ['hidden', 'elrejtett']])}${sel('language', [['hu', 'hu'], ['en', 'en'], ['de', 'de'], ['es', 'es'], ['fr', 'fr'], ['pt', 'pt']])}${sel('meal', opt('meal_types'))}${sel('tag', opt('tags'))}${sel('diet', [['vegetarian', 'vegetáriánus'], ['vegan', 'vegán'], ['pescatarian', 'pescetáriánus']])}${sel('allergen', opt('allergens'))}${sel('avoid', opt('allergens'))}${sel('refined', [['1', 'csak finomított'], ['0', 'csak eredeti']])}</div>
+    <div class="row"><input data-f="model" placeholder="Modell (pontos név)" size="22"><input data-f="servings" type="number" placeholder="Adag" style="width:6em"><input data-f="max_minutes" type="number" placeholder="Max. perc" style="width:7em"><span class="muted">${fmt.format(r.total)} találat</span></div></div>
+    <div class="panel scroll"><table><tr><th>Létrehozva</th><th>Cím</th><th>Étkezés</th><th class="n">Adag / perc</th><th>Címkék</th><th>Allergén-csoport</th><th>Paraméterek</th><th>Állapot</th><th></th></tr>
+    ${r.rows.map((x) => `<tr data-id="${x.id}"><td>${when(x.created_at)}</td><td><a href="#" data-open="${x.id}">${esc(x.title)}</a></td><td>${esc(txList('meal_types', x.meal_types))}</td><td class="n">${x.servings ?? '–'} / ${x.time_minutes ?? '–'}</td><td>${esc(txList('tags', x.tags))}</td><td>${esc(txList('allergens', x.allergen_groups))}</td>
       <td class="muted">${esc(Object.entries(JSON.parse(x.params_json)).filter(([, v]) => (Array.isArray(v) ? v.length : v)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join('/') : v}`).join('; '))}</td>
-      <td>${esc(x.status)}</td><td><button data-s="approved">Jóváhagy</button> <button data-s="hidden">Elrejt</button> <button data-s="del" class="danger">Töröl</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Még nincs mentett recept.</td></tr>'}</table></div>
+      <td>${esc(x.status)}</td><td><button data-s="approved">Jóváhagy</button> <button data-s="hidden">Elrejt</button> <button data-s="del" class="danger">Töröl</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">Nincs a szűrésnek megfelelő recept.</td></tr>'}</table></div>
     <div class="row"><button id="pv" ${offset === 0 ? 'disabled' : ''}>← Újabbak</button><button id="nx" ${offset + 50 >= r.total ? 'disabled' : ''}>Régebbiek →</button></div>`;
-  $('#rs').value = status; $('#rs').onchange = (e) => pageRecipes(0, e.target.value);
-  $('#pv').onclick = () => pageRecipes(Math.max(0, offset - 50), status); $('#nx').onclick = () => pageRecipes(offset + 50, status);
+  view.querySelectorAll('[data-f]').forEach((el) => { el.value = rcF[el.dataset.f] || ''; if (el.tagName === 'SELECT') el.onchange = () => { rcF[el.dataset.f] = el.value; pageRecipes(0); }; else el.onkeydown = (ev) => { if (ev.key === 'Enter') $('#rf-go').click(); }; });
+  $('#rf-go').onclick = () => { view.querySelectorAll('[data-f]').forEach((el) => { rcF[el.dataset.f] = el.value.trim(); }); pageRecipes(0); };
+  $('#rf-clear').onclick = () => { rcF = {}; pageRecipes(0); };
+  $('#pv').onclick = () => pageRecipes(Math.max(0, offset - 50)); $('#nx').onclick = () => pageRecipes(offset + 50);
   view.insertAdjacentHTML('beforeend', '<div id="rc-detail"></div>');
   view.querySelectorAll('tr[data-id]').forEach((tr) => tr.addEventListener('click', async (e) => {
     if (e.target.dataset?.open) {
@@ -365,8 +377,8 @@ async function pageRecipes(offset = 0, status = '') {
       return;
     }
     const s = e.target.dataset?.s; if (!s) return;
-    if (s === 'del') { if (confirm('Törlöd a receptet?')) act(async () => { await api('/recipes/' + tr.dataset.id, { method: 'DELETE' }); pageRecipes(offset, status); }); }
-    else act(async () => { await api('/recipes/' + tr.dataset.id, { method: 'PUT', body: { status: s } }); pageRecipes(offset, status); });
+    if (s === 'del') { if (confirm('Törlöd a receptet?')) act(async () => { await api('/recipes/' + tr.dataset.id, { method: 'DELETE' }); pageRecipes(offset); }); }
+    else act(async () => { await api('/recipes/' + tr.dataset.id, { method: 'PUT', body: { status: s } }); pageRecipes(offset); });
   }));
 }
 

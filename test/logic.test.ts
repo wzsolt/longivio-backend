@@ -59,7 +59,7 @@ test('receptparaméterek fehérlistázása: szabad szöveg és ismeretlen mezők
   });
   assert.deepEqual(p.meal_types, ['dinner', 'lunch']);
   assert.deepEqual(p.avoid_groups, ['gluten', 'milk']);
-  assert.deepEqual(p.tags, ['gyors']);
+  assert.deepEqual(p.tags, ['quick']);
   assert.equal(p.servings, 4);
   assert.equal(p.max_minutes, undefined);
   assert.equal(p.cuisine, 'magyar');
