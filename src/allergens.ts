@@ -48,7 +48,7 @@ const WORDS: Record<Group, RegExp> = {
   celery: /(zeller|zellerlevel|zellergumo|zellermag|leveszoldseg)/,
   mustard: /(mustar)/,
   sesame: /(szezam|tahini|tahina)/,
-  sulphites: /(szulfit|aszalt|szaritott gyumolcs|\bbor\b|borecet|ecet)/,
+  sulphites: /(szulfit|aszalt|szaritott gyumolcs|\bbor\b|borecet|balzsamecet)/,
   lupin: /(csillagfurt)/,
   molluscs: /(kagylo|tintahal|polip|csiga|osztriga|kalamari|szepia)/,
 };

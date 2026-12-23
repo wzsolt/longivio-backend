@@ -50,3 +50,10 @@ test('tegező hangnem: magázó és többes szám jelzése', async () => {
   assert.ok(FORMAL_RE.test('Tegye a tésztát a forró vízbe.')); assert.ok(FORMAL_RE.test('Keverjük össze a hozzávalókat.'));
   assert.ok(!FORMAL_RE.test('Tedd a tésztát a forró vízbe és keverd meg.'));
 });
+
+test('OpenAI strict séma: csak teljesen kötelező sémánál', async () => {
+  const { strictCompatible } = await import('../src/providers/openai.ts');
+  assert.equal(strictCompatible({ type: 'object', properties: { a: { type: 'string' } }, required: ['a'], additionalProperties: false }), true);
+  assert.equal(strictCompatible({ type: 'object', properties: { a: { type: 'string' }, b: { type: 'string' } }, required: ['a'], additionalProperties: false }), false);
+  assert.equal(strictCompatible({ type: 'object', properties: { r: { type: 'array', items: { type: 'object', properties: { x: { type: 'string' } } } } }, required: ['r'], additionalProperties: false }), false);
+});
