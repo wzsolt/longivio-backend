@@ -280,6 +280,10 @@ try {
   const g2 = (await A('/images')).j; assert.equal(g2.compare.length, 1); assert.ok(g2.models.length >= 5); assert.ok(!g2.images.some((x: any) => x.kind === 'compare'));
   assert.equal((await A('/settings', 'PUT', { image_model: 'bogus' })).status, 400, 'ismeretlen képmodell elutasítva');
   assert.equal((await A('/settings', 'PUT', { image_model: '@cf/black-forest-labs/flux-1-schnell' })).status, 200);
+  assert.equal((await A('/images/hide', 'POST', { ids: ['@cf/black-forest-labs/flux-1-schnell'] })).status, 400, 'használt modell nem törölhető');
+  assert.equal((await A('/images/hide', 'POST', { ids: ['@cf/leonardo/phoenix-1.0'] })).status, 200);
+  const g3 = (await A('/images')).j; assert.ok(!g3.models.some((m: any) => m.id === '@cf/leonardo/phoenix-1.0')); assert.equal(g3.hidden.length, 1);
+  assert.equal((await A('/images/restore', 'POST', { all: true })).status, 200); assert.equal((await A('/images')).j.hidden.length, 0);
   assert.equal((await A('/images/compare', 'DELETE')).status, 200); assert.equal((await A('/images')).j.compare.length, 0);
   await A('/settings', 'PUT', { image_model: '@cf/black-forest-labs/flux-2-klein-4b' });
   await A('/settings', 'PUT', { recipe_image_enabled: '0' });

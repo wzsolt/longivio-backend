@@ -1,5 +1,5 @@
 import type { Env } from './types.ts';
-import { getSetting } from './settings.ts';
+import { getSetting, setSetting } from './settings.ts';
 import { decryptSecret } from './crypto.ts';
 import { sha256Hex } from './crypto.ts';
 import { fingerprint } from './recipes.ts';
@@ -52,6 +52,15 @@ export const OR_PREFIX = 'openrouter:';
 
 /** OpenRouter képmodell-lista (az adminból frissítve, a beállításokban tárolva). price_usd: képenkénti ár, ha kiolvasható. */
 export interface OrModel { id: string; name: string; price_usd: number | null; price_note: string; }
+export async function hiddenModels(env: Env): Promise<string[]> {
+  try { const l = JSON.parse(await getSetting(env, 'image_models_hidden', '[]')); return Array.isArray(l) ? l.map(String) : []; } catch { return []; }
+}
+
+/** Ajánlott (első körben kipróbálandó) modellek: a normalizált azonosító+név alapján. */
+const RECOMMENDED = [/gpt image 2( |$)/, /gpt image 2 6 flare/, /seedream 5 0 flash/, /nano banana 2 lite|flash lite image/, /nano banana 3( |$)/, /flux 3 image klein/, /qwen image 2 1 turbo/, /flux 2 klein 4b/, /flux 1 schnell/, /flux 2 klein 9b/];
+export const isRecommended = (id: string, name: string) => { const t = (id + ' ' + name).toLowerCase().replace(/[^a-z0-9]+/g, ' '); return RECOMMENDED.some((r) => r.test(t)); };
+/** Ételfotóhoz nem való modellek (háttéreltávolító, vektoros, szerkesztő, panoráma, stílus-/segédmodell, 3D). */
+const NOT_FOOD = /remove.?background|background|vector|(^|[^a-z])edit([^a-z]|$)|panorama|upscal|utility|inpaint|outpaint|sketch|logo|world|3d/i;
 export async function orModels(env: Env): Promise<OrModel[]> {
   try { const l = JSON.parse(await getSetting(env, 'image_or_models', '[]')); return Array.isArray(l) ? l : []; } catch { return []; }
 }
@@ -183,7 +192,7 @@ async function generateOpenRouter(env: Env, model: string, prompt: string, width
   return { bytes, mime, costMicro: Number.isFinite(c) ? Math.round(c * 1e6) : undefined };
 }
 
-/** Az OpenRouter képmodell-lista lekérése és a képenkénti ár kiolvasása (több válaszformát is elfogadunk). */
+/** Az OpenRouter képmodell-lista lekérése (ár nélkül; az árakat az endpoints-lekérés tölti ki külön hívásokban, a subrequest-korlát miatt). */
 export async function fetchOrImageModels(env: Env): Promise<OrModel[]> {
   const p = await env.DB.prepare("SELECT base_url, key_enc FROM providers WHERE id = 'openrouter'").first<{ base_url: string; key_enc: string | null }>();
   if (!p?.key_enc) throw new Error('nincs OpenRouter kulcs');
@@ -197,18 +206,43 @@ export async function fetchOrImageModels(env: Env): Promise<OrModel[]> {
     if (arr?.length) { list = arr; break; }
   }
   if (!list) throw new Error('az OpenRouter képmodell-lista nem érhető el ' + last);
+  const old = new Map((await orModels(env)).map((m) => [m.id, m]));
   return list.map((m: any): OrModel | null => {
     const id = String(m?.id ?? m?.slug ?? ''); if (!id) return null;
-    const pr = m?.pricing; let price: number | null = null; let note = '';
-    const num = (v: any) => { const n = typeof v === 'string' ? parseFloat(v) : v; return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null; };
-    if (Array.isArray(pr)) {
-      const line = pr.find((x: any) => /image/i.test(String(x?.unit ?? '')) && !/input/i.test(String(x?.unit ?? ''))) ?? pr.find((x: any) => /image/i.test(String(x?.unit ?? '')));
-      price = num(line?.cost_usd); note = pr.slice(0, 4).map((x: any) => `${x?.unit ?? '?'}: ${x?.cost_usd ?? '?'}`).join('; ');
-    } else if (pr && typeof pr === 'object') {
-      price = num(pr.image_output) ?? num(pr.output_image) ?? num(pr.image); note = JSON.stringify(pr).slice(0, 160);
-    }
-    return { id, name: String(m?.name ?? id).slice(0, 80), price_usd: price, price_note: note };
-  }).filter((x): x is OrModel => !!x).slice(0, 80);
+    const name = String(m?.name ?? id).slice(0, 80);
+    if (NOT_FOOD.test(id + ' ' + name)) return null;
+    const prev = old.get(id);
+    return { id, name, price_usd: prev?.price_usd ?? null, price_note: prev?.price_note ?? '' };
+  }).filter((x): x is OrModel => !!x).slice(0, 250);
+}
+
+const numOf = (v: any) => { const n = typeof v === 'string' ? parseFloat(v) : v; return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null; };
+
+/** Képenkénti ár kiolvasása az OpenRouter végpontonkénti árazásából (GET /images/models/{author}/{slug}/endpoints). Legfeljebb `n` modell, hogy beférjen a subrequest-korlátba. */
+export async function fillOrPrices(env: Env, offset: number, n: number): Promise<{ done: boolean; next: number; priced: number; sample: string }> {
+  const p = await env.DB.prepare("SELECT base_url, key_enc FROM providers WHERE id = 'openrouter'").first<{ base_url: string; key_enc: string | null }>();
+  if (!p?.key_enc) throw new Error('nincs OpenRouter kulcs');
+  const key = await decryptSecret(p.key_enc, env.MASTER_KEY); const base = p.base_url.replace(/\/+$/, '');
+  const list = await orModels(env); const slice = list.slice(offset, offset + n); let priced = 0; let sample = '';
+  await Promise.all(slice.map(async (m) => {
+    try {
+      const r = await fetch(`${base}/images/models/${m.id}/endpoints`, { headers: { authorization: 'Bearer ' + key } });
+      if (!r.ok) return;
+      const j: any = await r.json().catch(() => ({}));
+      const eps: any[] = Array.isArray(j?.data?.endpoints) ? j.data.endpoints : Array.isArray(j?.endpoints) ? j.endpoints : Array.isArray(j?.data) ? j.data : [];
+      const lines: any[] = [];
+      for (const e of eps.length ? eps : [j?.data ?? j]) { const pr = e?.pricing; if (Array.isArray(pr)) lines.push(...pr); else if (pr && typeof pr === 'object') lines.push(...Object.entries(pr).map(([unit, cost_usd]) => ({ unit, cost_usd }))); }
+      const img = lines.filter((x) => /image/i.test(String(x?.unit ?? x?.billable ?? '')) && !/input|edit/i.test(String(x?.unit ?? x?.billable ?? '')));
+      const costs = img.map((x) => numOf(x?.cost_usd)).filter((x): x is number => x != null && x > 0);
+      m.price_usd = costs.length ? Math.min(...costs) : null;
+      m.price_note = lines.slice(0, 5).map((x) => `${x?.billable ?? x?.unit ?? '?'}: ${x?.cost_usd ?? '?'}`).join('; ').slice(0, 160);
+      if (m.price_usd != null) priced++;
+      if (!sample && lines.length) sample = m.id + ' → ' + m.price_note;
+    } catch { /* a modell ára ismeretlen marad */ }
+  }));
+  await setSetting(env, 'image_or_models', JSON.stringify(list));
+  const next = offset + n;
+  return { done: next >= list.length, next, priced, sample };
 }
 
 /** A kép tényleges mérete a fejlécből (PNG vagy JPEG); ha nem olvasható, 0. */

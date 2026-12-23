@@ -8,7 +8,7 @@ import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts'
 import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
 import { errorJson, json } from './util.ts';
-import { describeDish, IMAGE_MODELS, OR_PREFIX, b64decode, checkImageInput, estimateCostMicro, fetchOrImageModels, imageSettings, imageUsageToday, isKnownImageModel, orModels, parseImageInput, recipeImage } from './images.ts';
+import { describeDish, fillOrPrices, hiddenModels, isRecommended, IMAGE_MODELS, OR_PREFIX, b64decode, checkImageInput, estimateCostMicro, fetchOrImageModels, imageSettings, imageUsageToday, isKnownImageModel, orModels, parseImageInput, recipeImage } from './images.ts';
 
 const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'sync_interval_days', 'litellm_url', 'open_pro_for_attested', 'allow_sandbox_receipts', 'allow_dev_attest', 'chat_messages_per_conversation', 'recipe_image_enabled', 'image_model', 'image_width', 'image_height', 'image_daily_max', 'image_daily_usd', 'image_store_max'];
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -187,11 +187,16 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         const cmp = (await db.prepare("SELECT fingerprint, created_at, title, model, width, height, bytes, cost_usd_micro, latency_ms, description FROM recipe_images WHERE kind = 'compare' ORDER BY created_at DESC LIMIT 300").all()).results;
         const tot = await db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS b FROM recipe_images').first<{ n: number; b: number }>();
         const usd = (m: number | null) => (m == null ? null : m / 1e6);
-        const models = [
-          ...IMAGE_MODELS.map((m) => ({ id: m.id, label: m.label, note: m.note, paid: m.paid, sizable: m.sizable, est_usd: usd(m.micro(cfg.width, cfg.height)), provider: 'Workers AI' })),
-          ...or.map((m) => ({ id: OR_PREFIX + m.id, label: m.name, note: 'OpenRouter · ' + (m.price_note || 'az ár a futtatás után látszik'), paid: true, sizable: false, est_usd: m.price_usd, provider: 'OpenRouter' })),
-        ];
-        return json({ settings: cfg, today: { count: use.count, cost_usd: use.costMicro / 1e6 }, est_cost_usd: usd(estimateCostMicro(cfg.width, cfg.height, cfg.model, or)), models, compare: cmp,
+        const hidden = await hiddenModels(env);
+        const meas = new Map((await db.prepare("SELECT model, AVG(cost_usd_micro) AS c FROM recipe_images WHERE kind = 'compare' AND cost_usd_micro > 0 GROUP BY model").all<{ model: string; c: number }>()).results.map((r) => [r.model, r.c / 1e6]));
+        const vendorOf = (id: string) => id.split('/')[0]!.replace(/^@cf$/, 'cloudflare');
+        const all = [
+          ...IMAGE_MODELS.map((m) => ({ id: m.id, label: m.label, note: m.note, paid: m.paid, sizable: m.sizable, est_usd: usd(m.micro(cfg.width, cfg.height)), provider: 'Workers AI', vendor: m.id.split('/')[1] ?? 'cloudflare', rec: isRecommended(m.id, m.label) })),
+          ...or.map((m) => ({ id: OR_PREFIX + m.id, label: m.name, note: 'OpenRouter' + (m.price_note ? ' · ' + m.price_note : ''), paid: true, sizable: false, est_usd: m.price_usd, provider: 'OpenRouter', vendor: vendorOf(m.id), rec: isRecommended(m.id, m.name) })),
+        ].map((m) => ({ ...m, measured_usd: meas.get(m.id) ?? null }));
+        const models = all.filter((m) => !hidden.includes(m.id) || m.id === cfg.model);
+        const hiddenList = all.filter((m) => hidden.includes(m.id)).map((m) => ({ id: m.id, label: m.label }));
+        return json({ settings: cfg, today: { count: use.count, cost_usd: use.costMicro / 1e6 }, est_cost_usd: usd(estimateCostMicro(cfg.width, cfg.height, cfg.model, or)), models, hidden: hiddenList, or_priced: or.filter((m) => m.price_usd != null).length, or_total: or.length, compare: cmp,
           ai_binding: !!env.AI || env.IMAGE_MOCK === '1', stored: { count: tot?.n ?? 0, bytes: tot?.b ?? 0 }, images: list });
       }
       if (seg[1] === 'or-refresh' && method === 'POST') {   // OpenRouter képmodell-lista frissítése a tárolt kulccsal
@@ -208,6 +213,23 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         const d = await describeDish(env, inp.title, inp.ingredients, crypto.randomUUID());
         if (!d) return errorJson(502, 'describe_failed', 'a leírást adó szövegmodell nem válaszolt');
         return json({ ok: true, description: d.text, cost_usd: d.costMicro / 1e6 });
+      }
+      if (seg[1] === 'or-prices' && method === 'POST') {   // képenkénti árak a végpontonkénti árazásból, részletekben
+        try { return json({ ok: true, ...(await fillOrPrices(env, Math.max(0, Number(body.offset) | 0), 30)) }); } catch (e) { return errorJson(502, 'or_failed', (e as Error).message); }
+      }
+      if (seg[1] === 'hide' && method === 'POST') {   // modellek törlése a listából (nem jönnek vissza a frissítéskor)
+        const ids: string[] = (Array.isArray(body.ids) ? body.ids : []).map(String);
+        if (ids.includes((await imageSettings(env)).model)) return errorJson(400, 'in_use', 'az éppen használt képmodellt nem lehet törölni: előbb válassz másikat');
+        const cur = await hiddenModels(env);
+        await setSetting(env, 'image_models_hidden', JSON.stringify([...new Set([...cur, ...ids])]));
+        await audit(env, who, 'image.models_hide', { count: ids.length });
+        return json({ ok: true });
+      }
+      if (seg[1] === 'restore' && method === 'POST') {
+        const ids: string[] = Array.isArray(body.ids) ? body.ids.map(String) : [];
+        const cur = await hiddenModels(env);
+        await setSetting(env, 'image_models_hidden', JSON.stringify(body.all ? [] : cur.filter((x) => !ids.includes(x))));
+        return json({ ok: true });
       }
       if (seg[1] === 'compare' && method === 'POST') {   // egy kép egy modellel (a kliens sorban hívja; költségplafon a kliensnél és itt is)
         const model = String(body.model ?? ''); const or = await orModels(env);
