@@ -25,12 +25,12 @@ export async function imageSettings(env: Env): Promise<ImageSettings> {
 }
 
 /** A szerver által hívható képmodellek (Workers AI). Az ár listaár-alapú becslés a megadott méretre; `paid`: a napi ingyenes keret kevés lehet hozzá. */
-export const IMAGE_MODELS: { id: string; label: string; note: string; paid: boolean; micro: (w: number, h: number) => number }[] = [
-  { id: '@cf/black-forest-labs/flux-2-klein-4b', label: 'FLUX.2 klein 4B (ajánlott, legolcsóbb)', note: 'neuron-alapú, 4 lépés', paid: false,
+export const IMAGE_MODELS: { id: string; label: string; note: string; paid: boolean; sizable: boolean; micro: (w: number, h: number) => number }[] = [
+  { id: '@cf/black-forest-labs/flux-2-klein-4b', label: 'FLUX.2 klein 4B (ajánlott, legolcsóbb)', note: 'neuron-alapú, 4 lépés', paid: false, sizable: true,
     micro: (w, h) => Math.round(Math.ceil(w / 512) * Math.ceil(h / 512) * 26.05 * NEURON_MICRO_USD) },
-  { id: '@cf/black-forest-labs/flux-1-schnell', label: 'FLUX.1 schnell', note: 'neuron-alapú: 4,8 / csempe + 9,6 / lépés (4 lépéssel)', paid: false,
-    micro: (w, h) => Math.round(Math.ceil(w / 512) * Math.ceil(h / 512) * (4.8 + 4 * 9.6) * NEURON_MICRO_USD) },
-  { id: '@cf/black-forest-labs/flux-2-klein-9b', label: 'FLUX.2 klein 9B (jobb minőség, drágább)', note: 'megapixel-alapú: ~0,015 USD az első megapixelre', paid: true,
+  { id: '@cf/black-forest-labs/flux-1-schnell', label: 'FLUX.1 schnell', note: 'a méret nem állítható (a modell fix, kb. 1024×1024 képet ad); neuron-alapú: 4,8 / csempe + 9,6 / lépés', paid: false, sizable: false,
+    micro: () => Math.round(4 * (4.8 + 4 * 9.6) * NEURON_MICRO_USD) },
+  { id: '@cf/black-forest-labs/flux-2-klein-9b', label: 'FLUX.2 klein 9B (jobb minőség, drágább)', note: 'megapixel-alapú: ~0,015 USD az első megapixelre', paid: true, sizable: true,
     micro: (w, h) => Math.round(15000 * Math.max(1, (w * h) / 1e6)) },
 ];
 
@@ -97,14 +97,34 @@ export async function generateImage(env: Env, model: string, prompt: string, wid
   if (!env.AI) throw new Error('nincs Workers AI kötés');
   let out: any;
   if (/flux-2/.test(model)) {
-    const form = new FormData();
-    form.append('prompt', prompt); form.append('width', String(width)); form.append('height', String(height));
-    const resp = new Response(form);
-    out = await env.AI.run(model, { multipart: { body: resp.body, contentType: resp.headers.get('content-type') } });
+    const run = (withSize: boolean) => {
+      const form = new FormData();
+      form.append('prompt', prompt);
+      if (withSize) { form.append('width', String(width)); form.append('height', String(height)); }
+      const resp = new Response(form);
+      return env.AI!.run(model, { multipart: { body: resp.body, contentType: resp.headers.get('content-type') } });
+    };
+    // A dokumentáció a méret mezőit nem sorolja fel: ha a modell elutasítja, méret nélkül (a modell alapértelmezésével) újrapróbáljuk.
+    try { out = await run(true); } catch (e: any) { if (/width|height|propert/i.test(String(e?.message))) out = await run(false); else throw e; }
   } else {
-    out = await env.AI.run(model, { prompt, width, height, steps: 4 });
+    out = await env.AI.run(model, { prompt, steps: 4 });   // FLUX.1 schnell: csak prompt és steps (a width/height nem engedélyezett)
   }
   return toImage(out);
+}
+
+/** A kép tényleges mérete a fejlécből (PNG vagy JPEG); ha nem olvasható, 0. */
+export function imageSize(b: Uint8Array): { w: number; h: number } {
+  if (b[0] === 0x89 && b[1] === 0x50) { const v = new DataView(b.buffer, b.byteOffset); return { w: v.getUint32(16), h: v.getUint32(20) }; }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    const v = new DataView(b.buffer, b.byteOffset); let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) { i++; continue; }
+      const m = b[i + 1]!;
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { h: v.getUint16(i + 5), w: v.getUint16(i + 7) };
+      i += 2 + v.getUint16(i + 2);
+    }
+  }
+  return { w: 0, h: 0 };
 }
 
 async function toImage(out: any): Promise<Generated> {
@@ -153,20 +173,22 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
   const use = await imageUsageToday(env);
   if (use.count >= cfg.dailyMax || use.costMicro >= cfg.dailyUsd * 1e6) return { ok: false, code: 'image_unavailable' };
   const prompt = await buildPrompt(env, inp.title, inp.ingredients);
-  const t0 = Date.now(); const cost = estimateCostMicro(cfg.width, cfg.height, cfg.model);
+  const t0 = Date.now(); let cost = estimateCostMicro(cfg.width, cfg.height, cfg.model);
   try {
     const g = await generateImage(env, cfg.model, prompt, cfg.width, cfg.height);
     const b64 = b64encode(g.bytes);
+    const sz = imageSize(g.bytes); const W = sz.w || cfg.width, H = sz.h || cfg.height;
+    cost = estimateCostMicro(W, H, cfg.model);
     await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model: cfg.model, ok: true, cost, latency: Date.now() - t0 });
     const store = (shared || ctx.sample) && g.bytes.length <= MAX_STORED_BYTES;
     if (store) {
       const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM recipe_images WHERE kind = ?').bind(shared ? 'shared' : 'sample').first<{ n: number }>())?.n ?? 0;
       if (ctx.sample || n < cfg.storeMax) {
         await env.DB.prepare('INSERT OR REPLACE INTO recipe_images (fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro, data_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .bind(shared ? fp : 'sample-' + (await sha256Hex(ctx.requestId)).slice(0, 16), Date.now(), shared ? 'shared' : 'sample', inp.title, cfg.model, g.mime, cfg.width, cfg.height, g.bytes.length, cost, b64).run();
+          .bind(shared ? fp : 'sample-' + (await sha256Hex(ctx.requestId)).slice(0, 16), Date.now(), shared ? 'shared' : 'sample', inp.title, cfg.model, g.mime, W, H, g.bytes.length, cost, b64).run();
       }
     }
-    return { ok: true, image: { mime: g.mime, data_base64: b64, width: cfg.width, height: cfg.height }, shared, charged: true, model: cfg.model };
+    return { ok: true, image: { mime: g.mime, data_base64: b64, width: W, height: H }, shared, charged: true, model: cfg.model };
   } catch (e: any) {
     await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model: cfg.model, ok: false, err: String(e?.message ?? e).slice(0, 200), cost: 0, latency: Date.now() - t0 });
     return { ok: false, code: 'image_unavailable', detail: String(e?.message ?? e).slice(0, 300) };

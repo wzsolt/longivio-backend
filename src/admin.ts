@@ -186,7 +186,7 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         const list = (await db.prepare('SELECT fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro FROM recipe_images ORDER BY created_at DESC LIMIT 200').all()).results;
         const tot = await db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS b FROM recipe_images').first<{ n: number; b: number }>();
         return json({ settings: cfg, today: { count: use.count, cost_usd: use.costMicro / 1e6 }, est_cost_usd: estimateCostMicro(cfg.width, cfg.height, cfg.model) / 1e6,
-          models: IMAGE_MODELS.map((m) => ({ id: m.id, label: m.label, note: m.note, paid: m.paid, est_usd: m.micro(cfg.width, cfg.height) / 1e6 })),
+          models: IMAGE_MODELS.map((m) => ({ id: m.id, label: m.label, note: m.note, paid: m.paid, sizable: m.sizable, est_usd: m.micro(cfg.width, cfg.height) / 1e6 })),
           ai_binding: !!env.AI || env.IMAGE_MOCK === '1', stored: { count: tot?.n ?? 0, bytes: tot?.b ?? 0 }, images: list });
       }
       if (seg.length === 1 && method === 'POST') {   // próbakép: a funkció-kapcsolótól függetlenül, a napi korláton belül

@@ -474,11 +474,11 @@ async function pageImages() {
     <div class="panel"><div class="row"><label><input type="checkbox" class="switch" id="im-en" ${c.enabled ? 'checked' : ''}> Receptkép funkció bekapcsolva</label>
       ${d.ai_binding ? '' : '<span class="badge bad">nincs Workers AI kötés</span>'}</div>
       <div class="row"><label>Képmodell (Workers AI) <select id="im-model">${d.models.map((m) => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.label)} · ~${m.est_usd.toFixed(4)} USD/kép${m.paid ? ' · FIZETŐS tartomány' : ''}</option>`).join('')}</select></label>
-        <label>Szélesség <input id="im-w" type="number" style="width:6em" value="${c.width}"></label><label>Magasság <input id="im-h" type="number" style="width:6em" value="${c.height}"></label></div>
+        <label class="imsz">Szélesség <input id="im-w" type="number" style="width:6em" value="${c.width}"></label><label class="imsz">Magasság <input id="im-h" type="number" style="width:6em" value="${c.height}"></label></div>
       <div class="row"><label>Napi képkorlát (db, egész szerver) <input id="im-max" type="number" style="width:7em" value="${c.dailyMax}"></label>
         <label>Napi költségkorlát (USD) <input id="im-usd" type="number" step="any" style="width:7em" value="${c.dailyUsd}"></label>
         <label>Közös képek tárolása (legfeljebb db) <input id="im-store" type="number" style="width:7em" value="${c.storeMax}"></label></div>
-      <p class="muted">Ma: ${d.today.count} kép, becsült költség ${d.today.cost_usd.toFixed(4)} USD (a napi korlát UTC-éjfélkor nullázódik, mint a Cloudflare napi ingyenes kerete). Becsült ár / kép (a kiválasztott modellel): ${d.est_cost_usd.toFixed(5)} USD (listaár). Tárolt képek: ${d.stored.count} db, ${kb(d.stored.bytes)}. A heti keretet a „Limitek és csomagok" oldalon a „Receptkép" feladatnál állítod; a képkészítő prompt a „Feladatok" oldalon szerkeszthető ({title}, {ingredients}).</p>
+      <p class="muted" id="im-note"></p><p class="muted">Ma: ${d.today.count} kép, becsült költség ${d.today.cost_usd.toFixed(4)} USD (a napi korlát UTC-éjfélkor nullázódik, mint a Cloudflare napi ingyenes kerete). Becsült ár / kép (a kiválasztott modellel): ${d.est_cost_usd.toFixed(5)} USD (listaár). Tárolt képek: ${d.stored.count} db, ${kb(d.stored.bytes)}. A heti keretet a „Limitek és csomagok" oldalon a „Receptkép" feladatnál állítod; a képkészítő prompt a „Feladatok" oldalon szerkeszthető ({title}, {ingredients}).</p>
       <button class="primary" id="im-save">Mentés</button></div>
     <h2>Próbakép készítése</h2>
     <div class="panel"><div class="row"><label>Recept címe <input id="sm-t" size="30" placeholder="Csirkepaprikás nokedlivel"></label>
@@ -486,6 +486,9 @@ async function pageImages() {
       <button class="primary" id="sm-go">Kép készítése</button><button id="sm-3">3 magyar étel mintája</button></div><p class="muted">A próbakép a funkció-kapcsolótól függetlenül elkészül, a napi korlátba beleszámít. A szöveg nem kerül felhasználóhoz.</p></div>
     <h2>Képek</h2>
     <div class="gallery">${d.images.map((x) => `<figure data-fp="${esc(x.fingerprint)}"><img class="zoom" loading="lazy" src="/admin/api/images/${encodeURIComponent(x.fingerprint)}/data" alt="${esc(x.title)}"><figcaption><strong>${esc(x.title)}</strong><span class="muted">${x.kind === 'sample' ? 'próbakép' : 'közös'} · ${x.width}×${x.height} · ${kb(x.bytes)}</span>${ib('del', 'data-del="1"', 'Kép törlése')}</figcaption></figure>`).join('') || '<p class="muted">Még nincs kép.</p>'}</div>`;
+  const cur = () => d.models.find((m) => m.id === $('#im-model').value);
+  const syncSz = () => { const m = cur(); view.querySelectorAll('.imsz input').forEach((i) => { i.disabled = !m.sizable; }); $('#im-note').textContent = m.note + (m.sizable ? '' : ' A méret mezők ennél a modellnél nem érvényesek.'); };
+  $('#im-model').onchange = syncSz; syncSz();
   $('#im-save').onclick = () => act(async () => { await api('/settings', { method: 'PUT', body: { recipe_image_enabled: $('#im-en').checked ? '1' : '0', image_model: $('#im-model').value.trim(), image_width: $('#im-w').value, image_height: $('#im-h').value, image_daily_max: $('#im-max').value, image_daily_usd: $('#im-usd').value, image_store_max: $('#im-store').value } }); pageImages(); });
   $('#sm-go').onclick = () => { const b = $('#sm-go'); b.disabled = true; b.textContent = 'Készül…'; act(async () => { try { await api('/images', { method: 'POST', body: { title: $('#sm-t').value, ingredients: $('#sm-i').value } }); } finally { pageImages(); } }, 'Kész'); };
   $('#sm-3').onclick = () => { const b = $('#sm-3'); b.disabled = true; b.textContent = 'Készül (kb. fél perc)…'; act(async () => { try {
