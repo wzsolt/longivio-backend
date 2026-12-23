@@ -15,8 +15,23 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(j?.error?.message || r.statusText);
   return j;
 }
-function toast(msg) {
-  msg = String(msg).slice(0, 220); const t = $('#toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 4000); }
+// Értesítés a jobb felső sarokban (egyetlen közös komponens az összes oldalnak): sikernél magától eltűnik, hibánál addig marad, amíg be nem zárják.
+function toast(msg, kind) {
+  msg = String(msg).slice(0, 220);
+  const isErr = (kind || (/^Hiba/i.test(msg) ? 'error' : 'ok')) === 'error';
+  let box = $('#toasts');
+  if (!box) { box = document.createElement('div'); box.id = 'toasts'; document.body.appendChild(box); }
+  const el = document.createElement('div');
+  el.className = 'toast ' + (isErr ? 'err' : 'ok'); el.setAttribute('role', isErr ? 'alert' : 'status');
+  el.innerHTML = `<span class="tmsg"></span><button class="tclose" aria-label="Értesítés bezárása" title="Bezárás">${ic('xmark')}</button>`;
+  $('.tmsg', el).textContent = msg;
+  const close = () => { if (!el.isConnected) return; el.classList.add('out'); setTimeout(() => el.remove(), 350); };
+  $('.tclose', el).addEventListener('click', close);
+  box.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('in'));
+  if (!isErr) setTimeout(close, 3500);
+  while (box.children.length > 4) box.firstElementChild.remove();
+}
 // Ikonok (Font Awesome Free, CC BY 4.0; icons.js): ugyanaz a művelet mindenhol ugyanazt az ikont kapja a felirata alapján.
 const ic = (n) => { const i = window.IC?.[n]; return i ? `<svg class="ic" viewBox="0 0 ${i[0]} 512" aria-hidden="true" focusable="false"><path fill="currentColor" d="${i[1]}"/></svg>` : ''; };
 const BTN_ICONS = [[/Kulcs törlése|Töröl|Törlés/, 'trash-can'], [/Hiba törlése|Újra ?engedélyez|Újrafuttat/, 'rotate-left'], [/Kulcs mentése|Mentés/, 'floppy-disk'], [/Kulcs megadása/, 'key'],
