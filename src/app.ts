@@ -86,7 +86,7 @@ async function runTask(req: Request, env: Env, taskId: string, ctx: ExecutionCon
   }
   const a = await getAllowance(env, id.principalId, id.planId, taskId, ms);
   return json({ data: res.data, request_id: requestId,
-    remaining: { weekly_left: Math.max(a.limit - a.used, 0), credits: a.credits } });
+    remaining: { weekly_limit: a.limit, weekly_used: a.used, weekly_left: Math.max(a.limit - a.used, 0), credits: a.credits, resets_at: nextWeekStart(ms) } });
 }
 
 /** Gyorsítótárazott receptek keresése AI-költség nélkül (a megadott szűrők szerint). */

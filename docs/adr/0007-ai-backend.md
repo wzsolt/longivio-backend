@@ -21,3 +21,13 @@
 
 ## Nyitott
 App Attest + StoreKit JWS (3. fázis), e-mail riasztás, a Free Worker CPU-korlátjának mérése.
+
+
+## Heti keret az appban (2026-12-23, Zsolt kérése)
+
+Az app mutatja a heti keretet és a felhasznált mennyiséget. A szerver mindig az admin élő beállításából olvassa a keretet (`limits` tábla, nincs gyorsítótár), ezért egy emelés az app következő lekérdezésekor megjelenik.
+
+- `GET /v1/config`: feladatonként `weekly_limit`, `weekly_used`, `weekly_left`, `credits`; plusz `plan` és `resets_at` (a következő hét kezdete, ms).
+- Sikeres AI-válasz `remaining`: `weekly_limit`, `weekly_used`, `weekly_left`, `credits`, `resets_at`.
+- 402 `quota_exceeded`: ugyanezek a mezők.
+- Az appnak a keretet nem szabad tárolnia vagy beégetnie: mindig a `/v1/config` válaszát mutassa (appnyitáskor és minden AI-hívás után).
