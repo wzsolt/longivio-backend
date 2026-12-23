@@ -126,6 +126,8 @@ try {
   assert.equal(c1j.data.dropped, 4); assert.ok(c1j.chat_ref); assert.equal(c1j.conversation.messages_used, 1);
   const wk1 = c1j.remaining.weekly_used;
   const chatc2 = await C({ chat_ref: c1j.chat_ref }); const chatc2j: any = await chatc2.json(); assert.equal(chatc2j.conversation.messages_used, 2); assert.equal(chatc2j.remaining.weekly_used, wk1, 'a beszélgetés további üzenete ingyenes');
+  const fixedCtx = { ...ctxChat, week: { days: [{ date: CHAT_DAY, meals: [{ meal: 'dinner', courses: [{ course: 'main', title: 'Rögzített étel', fixed: true }] }] }] } };
+  const cFixed: any = await (await C({ context: fixedCtx }, 'u24')).json(); assert.ok(!cFixed.data.menu_actions.some((a: any) => a.meal === 'dinner' && a.course === 'main'), 'rögzített fogás nem módosítható');
   const cOther = await C({ chat_ref: c1j.chat_ref }, 'u21'); const cOtherJ: any = await cOther.json(); assert.notEqual(cOtherJ.chat_ref, c1j.chat_ref, 'idegen chat_ref új beszélgetés');
   const sse = await C({ chat_ref: c1j.chat_ref }, 'u20', 'pro_monthly', 'text/event-stream'); assert.ok(String(sse.headers.get('content-type')).startsWith('text/event-stream'));
   const txt = await sse.text(); const evs = txt.split('\n\n').filter((x) => x.startsWith('event:'));
@@ -211,7 +213,7 @@ try {
   await A('/settings', 'PUT', { sync_interval_days: '7' });
 
   // 8d) modell-összehasonlítás: terv, soronkénti futtatás, tartós eredmény, plafon
-  assert.equal((await A('/compare/cases')).j.length, 12);
+  assert.equal((await A('/compare/cases')).j.length, 13);
   const plan = (await A('/compare/plan', 'POST', { model_ids: [okm.id], case_ids: ['c1', 'c2'], cap_usd: 1 })).j; assert.equal(plan.rows, 2);
   assert.equal((await A('/compare/plan', 'POST', { model_ids: [], case_ids: ['c1'] })).status, 400);
   let rows = (await A('/compare/runs/' + plan.run_id)).j; assert.equal(rows.filter((r: any) => r.status === 'pending').length, 2);

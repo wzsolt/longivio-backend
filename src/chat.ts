@@ -9,7 +9,7 @@ const clip = (v: unknown, n: number): string => String(v ?? '').replace(/[\u0000
 export interface ChatInput {
   language: string;
   messages: { role: 'user' | 'assistant'; content: string }[];
-  week: { days: { date: string; meals: { meal: string; courses: { course: string; title: string }[] }[] }[] };
+  week: { days: { date: string; meals: { meal: string; courses: { course: string; title: string; fixed?: true }[] }[] }[] };
   my_recipes: { id: string; title: string; meal_types: string[]; tags: string[]; time_minutes?: number }[];
   params: Record<string, unknown>;
   focus?: { day: string; meal?: string };
@@ -26,7 +26,7 @@ export function parseChat(body: any): ChatInput | { error: string } {
     date: String(d.date),
     meals: (Array.isArray(d.meals) ? d.meals : []).slice(0, 5).map((m: any) => ({
       meal: clip(m?.meal, 12),
-      courses: (Array.isArray(m?.courses) ? m.courses : []).slice(0, 6).map((c: any) => ({ course: clip(c?.course, 10), title: clip(c?.title, 80) })),
+      courses: (Array.isArray(m?.courses) ? m.courses : []).slice(0, 6).map((c: any) => ({ course: clip(c?.course, 10), title: clip(c?.title, 80), ...(c?.fixed === true ? { fixed: true as const } : {}) })),
     })),
   }));
   if (!days.length) return { error: 'a hét menüje (context.week.days) kötelező' };
@@ -75,9 +75,11 @@ export function finalizeChat(data: any, i: ChatInput): { reply: string; recipes:
     recipes.push({ ...r, ref });
   });
   const keep = new Set(recipes.map((r) => r.ref));
+  const fixed = new Set(i.week.days.flatMap((d) => d.meals.flatMap((m) => m.courses.filter((c) => c.fixed).map((c) => `${d.date}|${m.meal}|${c.course}`))));
   const actions: any[] = [];
   for (const a of Array.isArray(data?.menu_actions) ? data.menu_actions : []) {
     if (!days.has(a.day) || !CHAT_MEALS.includes(a.meal) || !CHAT_COURSES.includes(a.course)) { dropped++; continue; }
+    if (fixed.has(`${a.day}|${a.meal}|${a.course}`)) { dropped++; continue; }   // rögzített fogást a chat nem módosíthat
     if (a.action === 'remove') { actions.push({ action: 'remove', day: a.day, meal: a.meal, course: a.course }); continue; }
     if (a.own_id && own.has(a.own_id)) { actions.push({ action: a.action, day: a.day, meal: a.meal, course: a.course, recipe: { own_id: a.own_id } }); continue; }
     if (a.new_ref && keep.has(a.new_ref)) { actions.push({ action: a.action, day: a.day, meal: a.meal, course: a.course, recipe: { new_ref: a.new_ref } }); continue; }
