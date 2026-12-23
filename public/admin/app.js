@@ -355,7 +355,7 @@ async function pageTasks() {
 
 async function pageLimits() {
   const [pl, allTasks, products] = await Promise.all([api('/plans'), api('/tasks'), api('/products')]);
-  const tasks = allTasks.filter((t) => t.id !== 'recipe_refine');   // a finomítás a receptgenerálás keretéből fogy
+  const tasks = allTasks.filter((t) => t.id !== 'recipe_refine' && t.id !== 'image_describe');   // a finomítás a receptgenerálás keretéből fogy
   const lim = (p, t) => pl.limits.find((l) => l.plan_id === p && l.task_id === t)?.per_week ?? 0;
   view.innerHTML = `<h1>Limitek és csomagok</h1>
     <p class="muted">Heti keret csomagonként és feladatonként (naptári hét, hétfő 00:00 UTC-től). A bővítő kredit ezen felül fogy. A kezdőértékek csak helyfoglalók, a végleges számok tulajdonosi döntésre várnak.</p>
@@ -502,7 +502,7 @@ async function pageImages() {
     <h2>Modell-összehasonlítás</h2>
     <div class="panel"><p class="muted">Ugyanaz a három magyar étel a kiválasztott modellekkel, egymás mellett. Indítás előtt kiírjuk a becsült költséget; a futás megáll, ha a tényleges költség eléri a plafont. A „FIZETŐS tartomány" jelölésű és az OpenRouter-modellek valódi pénzbe kerülnek (a Workers AI napi 10 000 ingyenes neuronját a drágábbak gyorsan elviszik).</p>
       <div class="cmp-models">${d.models.map((m) => `<label class="chk"><input type="checkbox" data-cm="${esc(m.id)}" data-est="${m.est_usd ?? ''}"> ${esc(m.label)} <span class="muted">(${esc(m.provider)} · ${m.est_usd == null ? 'ár ismeretlen' : '~' + m.est_usd.toFixed(4) + ' USD'})</span></label>`).join('')}</div>
-      <div class="row"><label>Költségplafon (USD) <input id="cm-cap" type="number" step="any" value="0.25" style="width:7em"></label><button class="primary" id="cm-go">Összehasonlítás indítása</button><button id="cm-clear">Eredmények törlése</button><span id="cm-est" class="muted"></span></div>
+      <div class="row"><label>Költségplafon (USD) <input id="cm-cap" type="number" step="any" value="0.25" style="width:7em"></label><button class="primary" id="cm-go">Összehasonlítás indítása</button><label class="chk"><input type="checkbox" id="cm-desc" checked> angol vizuális leírás a képmodellnek (szövegmodell írja, az ára a becslésben nincs benne: ~0,0005 USD/étel)</label><button id="cm-clear">Eredmények törlése</button><span id="cm-est" class="muted"></span></div>
       <div id="cm-prog" class="muted"></div></div>
     <div class="panel scroll" id="cm-res"></div>
     <h2>Képek</h2>
@@ -515,19 +515,21 @@ async function pageImages() {
   view.querySelectorAll('[data-cm]').forEach((x) => x.addEventListener('change', cmEst));
   const renderCmp = (rows) => { const by = {}; rows.forEach((r) => { (by[r.model] = by[r.model] || []).push(r); });
     const lab = (id) => d.models.find((m) => m.id === id)?.label || id;
-    $('#cm-res').innerHTML = rows.length ? `<table><tr><th>Modell</th>${DISHES.map((x) => `<th>${esc(x[0])}</th>`).join('')}<th class="n">Összesen</th></tr>${Object.entries(by).map(([m, rs]) => `<tr><td><strong>${esc(lab(m))}</strong></td>${DISHES.map((x) => { const r = rs.find((y) => y.title === x[0]); return r ? `<td><img class="zoom cmp-img" src="/admin/api/images/${encodeURIComponent(r.fingerprint)}/data" alt="${esc(lab(m) + ' – ' + r.title)}"><div class="muted">${(r.cost_usd_micro / 1e6).toFixed(4)} USD · ${(r.latency_ms / 1000).toFixed(1)} s · ${r.width}×${r.height}</div></td>` : '<td class="muted">–</td>'; }).join('')}<td class="n">${(rs.reduce((a, r) => a + r.cost_usd_micro, 0) / 1e6).toFixed(4)} USD<br><span class="muted">átl. ${(rs.reduce((a, r) => a + r.latency_ms, 0) / rs.length / 1000).toFixed(1)} s</span></td></tr>`).join('')}</table>` : '<p class="muted">Még nincs összehasonlítás.</p>';
+    $('#cm-res').innerHTML = rows.length ? `<table><tr><th>Modell</th>${DISHES.map((x) => `<th>${esc(x[0])}</th>`).join('')}<th class="n">Összesen</th></tr>${Object.entries(by).map(([m, rs]) => `<tr><td><strong>${esc(lab(m))}</strong></td>${DISHES.map((x) => { const r = rs.find((y) => y.title === x[0]); return r ? `<td><img class="zoom cmp-img" src="/admin/api/images/${encodeURIComponent(r.fingerprint)}/data" alt="${esc(lab(m) + ' – ' + r.title)}"><div class="muted">${(r.cost_usd_micro / 1e6).toFixed(4)} USD · ${(r.latency_ms / 1000).toFixed(1)} s · ${r.width}×${r.height}</div>${r.description ? `<details><summary class="muted">leírás</summary><div class="muted" style="max-width:220px">${esc(r.description)}</div></details>` : ''}</td>` : '<td class="muted">–</td>'; }).join('')}<td class="n">${(rs.reduce((a, r) => a + r.cost_usd_micro, 0) / 1e6).toFixed(4)} USD<br><span class="muted">átl. ${(rs.reduce((a, r) => a + r.latency_ms, 0) / rs.length / 1000).toFixed(1)} s</span></td></tr>`).join('')}</table>` : '<p class="muted">Még nincs összehasonlítás.</p>';
     view.querySelectorAll('#cm-res img.zoom').forEach((im) => im.addEventListener('click', () => openModal({ title: im.alt, wide: true, html: `<img src="${im.src}" alt="${esc(im.alt)}" style="width:100%;height:auto;border-radius:10px;display:block">` }))); };
   renderCmp(d.compare);
   $('#cm-clear').onclick = () => { if (confirm('Törlöd az összehasonlító képeket?')) act(async () => { await api('/images/compare', { method: 'DELETE' }); pageImages(); }); };
   $('#cm-go').onclick = async () => {
     const cs = cmChecked(); if (!cs.length) { toast('Válassz legalább egy modellt'); return; }
-    const cap = parseFloat($('#cm-cap').value) || 0.25; let spent = 0; const rows = [...d.compare]; const b = $('#cm-go'); b.disabled = true;
+    const cap = parseFloat($('#cm-cap').value) || 0.25; let spent = 0; const useDesc = $('#cm-desc').checked; const descs = {}; const rows = [...d.compare]; const b = $('#cm-go'); b.disabled = true;
     try {
       outer: for (const x of cs) for (const [t, ing] of DISHES) {
         if (spent >= cap) { toast(`A költségplafon (${cap} USD) elfogyott, a futás megállt`); break outer; }
         $('#cm-prog').textContent = `Készül: ${x.parentElement.textContent.trim().split(' (')[0]} – ${t} (eddig ${spent.toFixed(4)} USD)`;
-        try { const r = await api('/images/compare', { method: 'POST', body: { model: x.dataset.cm, title: t, ingredients: ing } }); spent += r.cost_usd;
-          rows.unshift({ fingerprint: r.fingerprint, model: x.dataset.cm, title: t, width: r.width, height: r.height, cost_usd_micro: Math.round(r.cost_usd * 1e6), latency_ms: r.latency_ms }); renderCmp(rows); }
+        try {
+          if (useDesc && !descs[t]) { const dr = await api('/images/describe', { method: 'POST', body: { title: t, ingredients: ing } }); descs[t] = dr.description; spent += dr.cost_usd; }
+          const r = await api('/images/compare', { method: 'POST', body: { model: x.dataset.cm, title: t, ingredients: ing, description: useDesc ? descs[t] : '' } }); spent += r.cost_usd;
+          rows.unshift({ fingerprint: r.fingerprint, model: x.dataset.cm, title: t, description: r.description, width: r.width, height: r.height, cost_usd_micro: Math.round(r.cost_usd * 1e6), latency_ms: r.latency_ms }); renderCmp(rows); }
         catch (e) { toast('Hiba: ' + e.message); break outer; }
       }
     } finally { $('#cm-prog').textContent = `Kész, tényleges költség: ${spent.toFixed(4)} USD`; b.disabled = false; }

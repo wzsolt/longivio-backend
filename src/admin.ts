@@ -8,7 +8,7 @@ import { listModels, extraHeadersFor, type FetchFn } from './providers/index.ts'
 import { audit, getSetting, setSetting } from './settings.ts';
 import { routeRisks, syncCatalog } from './catalog.ts';
 import { errorJson, json } from './util.ts';
-import { IMAGE_MODELS, OR_PREFIX, b64decode, checkImageInput, estimateCostMicro, fetchOrImageModels, imageSettings, imageUsageToday, isKnownImageModel, orModels, parseImageInput, recipeImage } from './images.ts';
+import { describeDish, IMAGE_MODELS, OR_PREFIX, b64decode, checkImageInput, estimateCostMicro, fetchOrImageModels, imageSettings, imageUsageToday, isKnownImageModel, orModels, parseImageInput, recipeImage } from './images.ts';
 
 const SETTING_KEYS = ['ai_enabled', 'usd_huf', 'rate_per_min', 'monthly_budget_usd', 'retention_days', 'retire_warn_days', 'sync_interval_days', 'litellm_url', 'open_pro_for_attested', 'allow_sandbox_receipts', 'allow_dev_attest', 'chat_messages_per_conversation', 'recipe_image_enabled', 'image_model', 'image_width', 'image_height', 'image_daily_max', 'image_daily_usd', 'image_store_max'];
 const num = (v: unknown, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -184,7 +184,7 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
       if (seg.length === 1 && method === 'GET') {
         const cfg = await imageSettings(env); const use = await imageUsageToday(env); const or = await orModels(env);
         const list = (await db.prepare("SELECT fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro, latency_ms FROM recipe_images WHERE kind != 'compare' ORDER BY created_at DESC LIMIT 200").all()).results;
-        const cmp = (await db.prepare("SELECT fingerprint, created_at, title, model, width, height, bytes, cost_usd_micro, latency_ms FROM recipe_images WHERE kind = 'compare' ORDER BY created_at DESC LIMIT 300").all()).results;
+        const cmp = (await db.prepare("SELECT fingerprint, created_at, title, model, width, height, bytes, cost_usd_micro, latency_ms, description FROM recipe_images WHERE kind = 'compare' ORDER BY created_at DESC LIMIT 300").all()).results;
         const tot = await db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(bytes),0) AS b FROM recipe_images').first<{ n: number; b: number }>();
         const usd = (m: number | null) => (m == null ? null : m / 1e6);
         const models = [
@@ -202,6 +202,13 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
           return json({ ok: true, count: l.length });
         } catch (e) { return errorJson(502, 'or_failed', (e as Error).message); }
       }
+      if (seg[1] === 'describe' && method === 'POST') {   // vizuális leírás az összehasonlításhoz: egyszer készül, minden modell ugyanazt kapja
+        const inp = parseImageInput({ title: body.title, ingredients: String(body.ingredients ?? '').split(',').map((x: string) => x.trim()) });
+        if (!inp || !checkImageInput(inp)) return errorJson(400, 'bad_request', 'érvénytelen cím vagy hozzávalók');
+        const d = await describeDish(env, inp.title, inp.ingredients, crypto.randomUUID());
+        if (!d) return errorJson(502, 'describe_failed', 'a leírást adó szövegmodell nem válaszolt');
+        return json({ ok: true, description: d.text, cost_usd: d.costMicro / 1e6 });
+      }
       if (seg[1] === 'compare' && method === 'POST') {   // egy kép egy modellel (a kliens sorban hívja; költségplafon a kliensnél és itt is)
         const model = String(body.model ?? ''); const or = await orModels(env);
         if (!isKnownImageModel(model, or)) return errorJson(400, 'bad_model', 'ismeretlen képmodell');
@@ -211,9 +218,9 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
         const est = estimateCostMicro(cfg.width, cfg.height, model, or);
         const hour = (await db.prepare("SELECT COALESCE(SUM(cost_usd_micro),0) AS c FROM recipe_images WHERE kind = 'compare' AND created_at > ?").bind(Date.now() - 3600_000).first<{ c: number }>())?.c ?? 0;
         if (hour + (est ?? 20000) > 2e6) return errorJson(429, 'compare_cap', 'óránként legfeljebb 2 USD értékű összehasonlító kép készülhet');
-        const r = await recipeImage(env, inp, { principalId: null, planId: null, requestId: crypto.randomUUID(), sample: true, model, kind: 'compare' });
+        const r = await recipeImage(env, inp, { principalId: null, planId: null, requestId: crypto.randomUUID(), sample: true, model, kind: 'compare', description: typeof body.description === 'string' ? body.description.slice(0, 600) : null, noDescribe: !body.description });
         if (!r.ok) return errorJson(502, r.code, 'a kép nem készült el' + ('detail' in r && r.detail ? ': ' + r.detail : ''));
-        return json({ ok: true, fingerprint: r.stored_fp, cost_usd: r.cost_micro / 1e6, latency_ms: r.latency_ms, width: r.image.width, height: r.image.height });
+        return json({ ok: true, fingerprint: r.stored_fp, cost_usd: r.cost_micro / 1e6, latency_ms: r.latency_ms, description: r.description, width: r.image.width, height: r.image.height });
       }
       if (seg[1] === 'compare' && method === 'DELETE') { await db.prepare("DELETE FROM recipe_images WHERE kind = 'compare'").run(); await audit(env, who, 'image.compare_clear'); return json({ ok: true }); }
       if (seg.length === 1 && method === 'POST') {   // próbakép: a funkció-kapcsolótól függetlenül, a napi korláton belül

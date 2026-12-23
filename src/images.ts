@@ -4,6 +4,8 @@ import { decryptSecret } from './crypto.ts';
 import { sha256Hex } from './crypto.ts';
 import { fingerprint } from './recipes.ts';
 import { precheckInput } from './guard.ts';
+import { executeTask } from './router.ts';
+import type { TaskRow } from './types.ts';
 
 /** Workers AI listaár: 1000 neuron = 0,011 USD; a FLUX.2 klein 4B kimenete 26,05 neuron / 512×512 csempe. Mikro-USD / neuron = 11. */
 export const NEURON_MICRO_USD = 11;
@@ -87,10 +89,23 @@ export function checkImageInput(inp: { title: string; ingredients: string[] }): 
   return precheckInput(JSON.stringify({ title: inp.title, ingredients: inp.ingredients }));
 }
 
-export async function buildPrompt(env: Env, title: string, ingredients: string[]): Promise<string> {
+/** Rövid angol vizuális leírás a címből és a hozzávalókból (olcsó szövegmodell). Hiba esetén null: a képprompt a címmel és a hozzávalókkal készül. */
+export async function describeDish(env: Env, title: string, ingredients: string[], requestId: string): Promise<{ text: string; costMicro: number } | null> {
+  if (env.IMAGE_MOCK === '1') return { text: `A plated serving of ${title}.`, costMicro: 0 };
+  const task = await env.DB.prepare("SELECT * FROM tasks WHERE id = 'image_describe'").first<TaskRow>();
+  if (!task) return null;
+  const rid = requestId + ':d';
+  const r = await executeTask(env, { task, user: JSON.stringify({ title, ingredients }), requestId: rid, principalId: null, planId: null });
+  if (!r.ok || typeof r.data?.description !== 'string' || !r.data.description.trim()) return null;
+  const c = (await env.DB.prepare('SELECT COALESCE(SUM(cost_usd_micro),0) AS c FROM usage_log WHERE request_id = ?').bind(rid).first<{ c: number }>())?.c ?? 0;
+  return { text: r.data.description.replace(/\s+/g, ' ').trim().slice(0, 600), costMicro: c };
+}
+
+export async function buildPrompt(env: Env, title: string, ingredients: string[], description?: string | null): Promise<string> {
   const t = await env.DB.prepare("SELECT system_prompt FROM tasks WHERE id = 'recipe_image'").first<{ system_prompt: string }>();
-  const tpl = t?.system_prompt || 'Professional food photography of {title}, made with {ingredients}. No text.';
-  return tpl.replaceAll('{title}', title).replaceAll('{ingredients}', ingredients.join(', '));
+  const tpl = t?.system_prompt || 'Professional food photography. {description} No text.';
+  const desc = description || `${title}, made with ${ingredients.join(', ')}.`;
+  return tpl.replaceAll('{description}', desc).replaceAll('{title}', title).replaceAll('{ingredients}', ingredients.join(', '));
 }
 
 export interface Generated { bytes: Uint8Array; mime: string; costMicro?: number; }
@@ -234,7 +249,7 @@ async function logImage(env: Env, o: { requestId: string; principalId: string | 
 }
 
 export type ImageResult =
-  | { ok: true; image: { mime: string; data_base64: string; width: number; height: number }; shared: boolean; charged: boolean; model: string; cost_micro: number; latency_ms: number; stored_fp: string | null }
+  | { ok: true; image: { mime: string; data_base64: string; width: number; height: number }; shared: boolean; charged: boolean; model: string; cost_micro: number; latency_ms: number; stored_fp: string | null; description: string | null }
   | { ok: false; code: 'image_disabled' | 'image_unavailable' | 'no_existing'; detail?: string };
 
 /**
@@ -243,7 +258,7 @@ export type ImageResult =
  * A hívó dönti el, hogy a keretet levonja-e (charged === true esetén a hívó a foglalást megtartja, különben visszaadja).
  * `sample`: admin próbakép (a kapcsolót nem nézi, a napi korlátot igen).
  */
-export async function recipeImage(env: Env, inp: { title: string; ingredients: string[] }, ctx: { principalId: string | null; planId: string | null; requestId: string; sample?: boolean; onlyExisting?: boolean; model?: string; kind?: 'sample' | 'compare' }): Promise<ImageResult> {
+export async function recipeImage(env: Env, inp: { title: string; ingredients: string[] }, ctx: { principalId: string | null; planId: string | null; requestId: string; sample?: boolean; onlyExisting?: boolean; model?: string; kind?: 'sample' | 'compare'; description?: string | null; noDescribe?: boolean }): Promise<ImageResult> {
   const cfg = await imageSettings(env);
   if (!ctx.sample && !cfg.enabled) return { ok: false, code: 'image_disabled' };
   const fp = await fingerprint(inp.title, inp.ingredients);
@@ -251,7 +266,7 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
   if (shared) {
     const ex = await env.DB.prepare('SELECT mime, width, height, data_b64 FROM recipe_images WHERE fingerprint = ? AND kind = ?').bind(fp, 'shared')
       .first<{ mime: string; width: number; height: number; data_b64: string }>();
-    if (ex) return { ok: true, image: { mime: ex.mime, data_base64: ex.data_b64, width: ex.width, height: ex.height }, shared: true, charged: false, model: '', cost_micro: 0, latency_ms: 0, stored_fp: fp };
+    if (ex) return { ok: true, image: { mime: ex.mime, data_base64: ex.data_b64, width: ex.width, height: ex.height }, shared: true, charged: false, model: '', cost_micro: 0, latency_ms: 0, stored_fp: fp, description: null };
   }
   if (ctx.onlyExisting) return { ok: false, code: 'no_existing' };
   const model = ctx.model ?? cfg.model; const or = model.startsWith(OR_PREFIX) ? await orModels(env) : [];
@@ -259,14 +274,16 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
     const use = await imageUsageToday(env);
     if (use.count >= cfg.dailyMax || use.costMicro >= cfg.dailyUsd * 1e6) return { ok: false, code: 'image_unavailable' };
   }
-  const prompt = await buildPrompt(env, inp.title, inp.ingredients);
+  let desc: string | null = ctx.description ?? null; let descCost = 0;
+  if (!desc && !ctx.noDescribe) { const d = await describeDish(env, inp.title, inp.ingredients, ctx.requestId); if (d) { desc = d.text; descCost = d.costMicro; } }
+  const prompt = await buildPrompt(env, inp.title, inp.ingredients, desc);
   const t0 = Date.now(); let cost = estimateCostMicro(cfg.width, cfg.height, model, or) ?? 0;
   try {
     const g = await generateImage(env, model, prompt, cfg.width, cfg.height);
     const b64 = b64encode(g.bytes);
     const sz = imageSize(g.bytes); const W = sz.w || cfg.width, H = sz.h || cfg.height;
-    cost = g.costMicro ?? estimateCostMicro(W, H, model, or) ?? 0; const latency = Date.now() - t0;
-    await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model, ok: true, cost, latency });
+    cost = (g.costMicro ?? estimateCostMicro(W, H, model, or) ?? 0) + descCost; const latency = Date.now() - t0;
+    await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model, ok: true, cost: cost - descCost, latency });
     const kind = shared ? 'shared' : (ctx.kind ?? 'sample');
     const store = (shared || ctx.sample) && g.bytes.length <= MAX_STORED_BYTES;
     let storedFp: string | null = null;
@@ -274,11 +291,11 @@ export async function recipeImage(env: Env, inp: { title: string; ingredients: s
       const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM recipe_images WHERE kind = ?').bind(shared ? 'shared' : 'sample').first<{ n: number }>())?.n ?? 0;
       if (ctx.sample || n < cfg.storeMax) {
         storedFp = shared ? fp : 'sample-' + (await sha256Hex(ctx.requestId)).slice(0, 16);
-        await env.DB.prepare('INSERT OR REPLACE INTO recipe_images (fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro, latency_ms, data_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .bind(storedFp, Date.now(), kind, inp.title, model, g.mime, W, H, g.bytes.length, cost, latency, b64).run();
+        await env.DB.prepare('INSERT OR REPLACE INTO recipe_images (fingerprint, created_at, kind, title, model, mime, width, height, bytes, cost_usd_micro, latency_ms, description, data_b64) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(storedFp, Date.now(), kind, inp.title, model, g.mime, W, H, g.bytes.length, cost, latency, desc, b64).run();
       }
     }
-    return { ok: true, image: { mime: g.mime, data_base64: b64, width: W, height: H }, shared, charged: true, model, cost_micro: cost, latency_ms: latency, stored_fp: storedFp };
+    return { ok: true, image: { mime: g.mime, data_base64: b64, width: W, height: H }, shared, charged: true, model, cost_micro: cost, latency_ms: latency, stored_fp: storedFp, description: desc };
   } catch (e: any) {
     await logImage(env, { requestId: ctx.requestId, principalId: ctx.principalId, planId: ctx.planId, model, ok: false, err: String(e?.message ?? e).slice(0, 200), cost: 0, latency: Date.now() - t0 });
     return { ok: false, code: 'image_unavailable', detail: String(e?.message ?? e).slice(0, 300) };
