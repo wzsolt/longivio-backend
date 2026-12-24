@@ -15,5 +15,5 @@ const out = `/*! Font Awesome Free ${ver} by @fontawesome - https://fontawesome.
 window.IC = ${JSON.stringify(icons)};
 `;
 writeFileSync('public/admin/icons.js', out);
-writeFileSync('public/admin/licenses.txt', `Az admin felület ikonjai: Font Awesome Free ${ver} (https://fontawesome.com), licenc: CC BY 4.0 (ikonok), SIL OFL 1.1 (betűk), MIT (kód). https://fontawesome.com/license/free\n`);
+writeFileSync('public/admin/licenses.txt', `Az admin felület ikonjai: Font Awesome Free ${ver} (https://fontawesome.com), licenc: CC BY 4.0 (ikonok), SIL OFL 1.1 (betűk), MIT (kód). https://fontawesome.com/license/free\nIdőszak-választó: flatpickr (MIT, https://flatpickr.js.org), a vendor/ mappában.\n`);
 console.log('icons.js kész:', Object.keys(icons).length, 'ikon');

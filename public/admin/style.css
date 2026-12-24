@@ -49,7 +49,7 @@ p{margin:0 0 12px}
 .prov{margin-bottom:14px}.prov h3{margin:0 0 8px}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:0 0 18px}
 .card{padding:16px 18px}.card .v{font-size:24px;font-weight:700;color:var(--c1)}.card .l{color:var(--muted);font-size:12.5px}.card .s{color:var(--muted);font-size:12px}
-.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;align-items:stretch}
 
 /* Táblázatok */
 .scroll{overflow-x:auto}
@@ -114,7 +114,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm);
 hr{border:0;border-top:1px solid var(--line)}
 
 /* Grafikonok */
-.chart text{fill:var(--muted);font-size:9.5px}.chart .ax{stroke:var(--line)}
+.chart text{fill:var(--muted);font-size:12.5px}.chart .ax{stroke:var(--line)}
 .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
 
 
@@ -202,3 +202,22 @@ td.act .icon-btn{margin-left:2px}
 .pid{text-decoration:none;border-bottom:1px dotted var(--muted)}
 .nb{white-space:nowrap}
 button.badge{cursor:pointer;font:inherit;font-size:12px}
+.rp{position:relative;min-width:230px}.rp-input{width:100%;cursor:pointer}
+.rp .flatpickr-calendar{background:var(--panel,#0f1a12);border:1px solid var(--line-strong);box-shadow:0 12px 32px rgba(0,0,0,.5);color:var(--text,#e8efe6);width:auto;min-width:307px}
+.rp .flatpickr-day.selected,.rp .flatpickr-day.startRange,.rp .flatpickr-day.endRange{background:var(--accent);border-color:var(--accent);color:#08140a}
+.rp .flatpickr-day.inRange{background:rgba(95,163,52,.22);border-color:transparent;box-shadow:-5px 0 0 rgba(95,163,52,.22),5px 0 0 rgba(95,163,52,.22);color:inherit}
+.rp .flatpickr-day.today{border-color:var(--accent)}
+.rp-presets{display:flex;flex-wrap:wrap;gap:6px;padding:10px 10px 4px}.rp-presets button{font-size:12px;padding:4px 10px;border-radius:99px}.rp-presets .rp-clear{margin-left:auto;color:var(--bad)}
+.rp .flatpickr-months .flatpickr-month,.rp .flatpickr-weekdays,.rp span.flatpickr-weekday{background:transparent;color:inherit}
+.rp .flatpickr-monthDropdown-months,.rp .numInputWrapper input.cur-year{background:transparent;color:inherit;font-weight:600}
+.rp .flatpickr-monthDropdown-months option{background:#0f1a12;color:#e8efe6}
+.rp .flatpickr-current-month{font-size:105%}
+.rp .flatpickr-prev-month,.rp .flatpickr-next-month{fill:#e8efe6}
+.rp-presets{padding:4px 10px 10px;border-top:1px solid var(--line-strong);margin-top:6px}
+
+/* Az Áttekintés azonos sorban lévő dobozai egyforma magasak */
+.grid2>div{display:flex;flex-direction:column}.grid2>div>.panel{flex:1}
+.grid2>.panel{display:flex;flex-direction:column}.cards>*{display:flex;flex-direction:column;justify-content:center}
+.grid2.wide{grid-template-columns:repeat(auto-fit,minmax(460px,1fr))}
+.grid2>.panel{align-self:stretch;margin:0}
+.rp .flatpickr-current-month .numInputWrapper{width:7ch}.rp .flatpickr-current-month input.cur-year{padding:0 0 0 .5ch}

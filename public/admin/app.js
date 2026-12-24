@@ -15,6 +15,23 @@ function bindNames(root, refresh) {
     openModal({ title: 'Felhasználó neve', html: `<p class="muted">Azonosító: <code>${esc(id)}</code>. A név csak az adminban látszik, az ID helyett jelenik meg mindenhol. Üresen hagyva a név törlődik.</p><label>Név <input class="pn" maxlength="60" value="${esc(PN[id] || '')}" style="width:100%"></label><div class="row modal-f"><button class="primary" data-a="save">Mentés</button><button data-close>Mégse</button></div>`,
       onMount: (mb, { close, clean }) => { const inp = $('.pn', mb); inp.focus(); const save = () => act(async () => { await api('/principal-names/' + encodeURIComponent(id), { method: 'PUT', body: { name: inp.value } }); clean(); close(); await loadNames(); refresh(); }); mb.addEventListener('click', (ev) => { if (ev.target.dataset?.a === 'save') save(); }); inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') save(); }); } }); });
 }
+
+// Közös időszak-választó (flatpickr, magyar, hétfővel kezdődő hét): egy mező, naptárban két kattintással jelölhető az intervallum, gyors választásokkal és törléssel.
+const isoD = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const RANGE_PRESETS = [['Ma', () => { const t = new Date(); return [t, t]; }], ['Tegnap', () => { const t = addDays(new Date(), -1); return [t, t]; }],
+  ['Elmúlt 7 nap', () => [addDays(new Date(), -6), new Date()]], ['Elmúlt 30 nap', () => [addDays(new Date(), -29), new Date()]],
+  ['Ez a hónap', () => { const t = new Date(); return [new Date(t.getFullYear(), t.getMonth(), 1), t]; }]];
+function rangePicker(host, state, onChange) {
+  host.innerHTML = '<input class="rp-input" readonly placeholder="Minden időszak">';
+  const fp = flatpickr(host.firstChild, { mode: 'range', locale: 'hu', dateFormat: 'Y-m-d', altInput: true, altFormat: 'Y. m. d.', altInputClass: 'rp-input', static: true, disableMobile: true, allowInput: false,
+    defaultDate: state.from ? [state.from, state.to || state.from] : [],
+    onChange: (dates) => { if (dates.length === 2) { state.from = isoD(dates[0]); state.to = isoD(dates[1]); fp.close(); onChange(); } },
+    onReady: (_d, _s, inst) => { const bar = document.createElement('div'); bar.className = 'rp-presets';
+      bar.innerHTML = RANGE_PRESETS.map(([n], i) => `<button type="button" data-p="${i}">${n}</button>`).join('') + '<button type="button" data-p="clear" class="rp-clear">Törlés</button>';
+      bar.addEventListener('click', (e) => { const p = e.target.dataset?.p; if (p == null) return; if (p === 'clear') { state.from = ''; state.to = ''; inst.clear(); inst.close(); onChange(); } else { const [a, z] = RANGE_PRESETS[Number(p)][1](); inst.setDate([a, z], false); state.from = isoD(a); state.to = isoD(z); inst.close(); onChange(); } });
+      inst.calendarContainer.append(bar); } });
+}
 let lastWrite = null;   // az utolsó író kérés: ebből adja az act() a műveletnek megfelelő visszajelzést
 async function api(path, opts = {}) {
   if (opts.method && opts.method !== 'GET') lastWrite = { method: opts.method, path, body: opts.body || {} };
@@ -134,9 +151,11 @@ async function syncNow(btn, reload) {
 }
 
 // ---------- grafikonok (SVG) ----------
+// A grafikon a doboz tényleges szélességéhez igazodik, így a feliratok olvasható méretűek maradnak (nincs kicsinyítés).
+const chartW = () => { const avail = (window.innerWidth > 900 ? window.innerWidth - 240 : window.innerWidth) - 56; const cols = Math.max(1, Math.floor((avail + 14) / (354))); return Math.max(260, Math.floor((avail - 14 * (cols - 1)) / cols - 36)); };
 function barChart(rows, series, { height = 170, fmtY = (v) => fmt.format(v), label = 'grafikon' } = {}) {
   if (!rows.length) return '<p class="muted">Még nincs adat.</p>';
-  const W = 380, H = height, L = 40, B = 22, T = 8, R = 6;
+  const W = chartW(), H = height, L = 48, B = 24, T = 10, R = 6;
   const totals = rows.map((r) => series.reduce((a, s) => a + (r[s.key] || 0), 0));
   const max = Math.max(1, ...totals);
   const bw = (W - L - R) / rows.length;
@@ -161,7 +180,7 @@ function barChart(rows, series, { height = 170, fmtY = (v) => fmt.format(v), lab
 
 function lineChart(rows, key, { height = 170, fmtY, label = 'grafikon' } = {}) {
   if (!rows.length) return '<p class="muted">Még nincs adat.</p>';
-  const W = 380, H = height, L = 52, B = 22, T = 8, R = 8;
+  const W = chartW(), H = height, L = 62, B = 24, T = 10, R = 8;
   const max = Math.max(1e-9, ...rows.map((r) => r[key] || 0));
   const x = (i) => L + (rows.length === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (rows.length - 1));
   const y = (v) => T + (H - T - B) * (1 - v / max);
@@ -176,9 +195,9 @@ function lineChart(rows, key, { height = 170, fmtY, label = 'grafikon' } = {}) {
 function hBars(rows, { label = 'grafikon' } = {}) {
   if (!rows.length) return '<p class="muted">Még nincs adat.</p>';
   const max = Math.max(1e-9, ...rows.map((r) => r.v));
-  const rh = 26, W = 380, L = 120, H = rows.length * rh + 6;
+  const W = chartW(), rh = 28, L = Math.min(150, Math.round(W * 0.42)), H = rows.length * rh + 6;
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}" width="100%">` + rows.map((r, i) =>
-    `<text x="${L - 6}" y="${i * rh + 17}" text-anchor="end">${esc(r.name.length > 20 ? r.name.slice(0, 19) + '…' : r.name)}</text>` +
+    `<text x="${L - 6}" y="${i * rh + 18}" text-anchor="end">${esc(r.name.length > 22 ? r.name.slice(0, 21) + '…' : r.name)}</text>` +
     `<rect x="${L}" y="${i * rh + 5}" width="${Math.max(2, ((W - L - 56) * r.v) / max)}" height="16" rx="3" fill="var(--c2)"/>` +
     `<text x="${L + Math.max(2, ((W - L - 56) * r.v) / max) + 5}" y="${i * rh + 17}">${esc(r.text)}</text>`).join('') + '</svg>';
 }
@@ -216,7 +235,7 @@ async function pageOverview(days = 30) {
     </div>
     <h2>Modellek</h2><div class="panel scroll"><table><tr><th>Szolgáltató / modell</th><th class="n">Próbálkozás</th><th class="n">Sikeres</th><th class="n">Tokenek (be/ki)</th><th class="n">Átl. válaszidő</th><th class="n">Költség</th></tr>
       ${o.by_provider.map((r) => `<tr><td>${esc(r.provider_id)} / ${esc(r.model)}</td><td class="n">${r.attempts}</td><td class="n">${r.ok_n}</td><td class="n">${fmt.format(r.in_tokens)} / ${fmt.format(r.out_tokens)}</td><td class="n">${Math.round(r.avg_ms)} ms</td><td class="n">${money(r.cost_micro)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Még nincs kérés.</td></tr>'}</table></div>
-    <div class="grid2">
+    <div class="grid2 wide">
       <div><h2>Csomagok szerint</h2><div class="panel scroll"><table><tr><th>Csomag</th><th class="n">Kérés</th><th class="n">Felhasználó</th><th class="n">Költség</th></tr>
         ${o.by_plan.map((r) => `<tr><td>${esc(r.plan_id)}</td><td class="n">${r.requests}</td><td class="n">${r.users}</td><td class="n">${money(r.cost_micro)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">–</td></tr>'}</table></div></div>
       <div><h2>Feladatok szerint</h2><div class="panel scroll"><table><tr><th>Feladat</th><th class="n">Kérés</th><th class="n">Költség</th></tr>
@@ -390,11 +409,11 @@ async function pageLimits() {
 }
 
 async function pageUsage(offset = 0, f = {}) {
-  const qs = new URLSearchParams({ days: f.days || 7, limit: 50, offset, ...(f.from ? { from_ms: new Date(f.from + 'T00:00:00').getTime() } : {}), ...(f.to ? { to_ms: new Date(f.to + 'T00:00:00').getTime() + 86400000 } : {}), ...(f.user ? { user: f.user } : {}), ...(f.task_id ? { task_id: f.task_id } : {}), ...(f.ok ? { ok: f.ok } : {}), ...(f.all ? { final: 0 } : {}) });
+  if (f.from === undefined) { const [a, z] = RANGE_PRESETS[2][1](); f = { ...f, from: isoD(a), to: isoD(z) }; }   // alapból az elmúlt 7 nap
+  const qs = new URLSearchParams({ days: 3650, limit: 50, offset, ...(f.from ? { from_ms: new Date(f.from + 'T00:00:00').getTime() } : {}), ...(f.to ? { to_ms: new Date(f.to + 'T00:00:00').getTime() + 86400000 } : {}), ...(f.user ? { user: f.user } : {}), ...(f.task_id ? { task_id: f.task_id } : {}), ...(f.ok ? { ok: f.ok } : {}), ...(f.all ? { final: 0 } : {}) });
   const r = await api('/usage?' + qs);
   view.innerHTML = `<h1>Kérések naplója</h1>
-    <div class="row"><label>Napok <select id="f-d" ${f.from || f.to ? 'disabled' : ''}>${[1, 7, 30, 90].map((d) => `<option ${String(d) === String(f.days || 7) ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
-      <label>Mettől <input type="date" id="f-from" value="${esc(f.from || '')}"></label><label>Meddig <input type="date" id="f-to" value="${esc(f.to || '')}"></label>
+    <div class="row"><div class="field"><span class="lbl">Időszak</span><div id="f-range" class="rp"></div></div>
       <label>Felhasználó (ID eleje vagy név) <input id="f-u" value="${esc(f.user || '')}" size="16"></label>
       <label>Feladat <select id="f-t"><option value="">mind</option><option>recipe_generate</option><option>menu_chat</option><option>import_cleanup</option></select></label>
       <label>Eredmény <select id="f-o"><option value="">mind</option><option value="1">sikeres</option><option value="0">sikertelen</option></select></label>
@@ -405,7 +424,8 @@ async function pageUsage(offset = 0, f = {}) {
       <td class="n" style="white-space:nowrap" title="${money(x.cost_usd_micro)} · token be/ki: ${x.in_tokens} / ${x.out_tokens}"><strong>${x.cost_usd_micro ? usdTxt(x.cost_usd_micro) : '–'}</strong></td><td class="n" style="white-space:nowrap">${x.latency_ms} ms</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Nincs találat.</td></tr>'}</table></div>
     <div class="row"><button id="pv" ${offset === 0 ? 'disabled' : ''}>← Újabbak</button><button id="nx" ${offset + 50 >= r.total ? 'disabled' : ''}>Régebbiek →</button></div>`;
   $('#f-t').value = f.task_id || ''; $('#f-o').value = f.ok || '';
-  const cur = () => ({ from: $('#f-from').value, to: $('#f-to').value, user: $('#f-u').value.trim(), days: $('#f-d').value, task_id: $('#f-t').value, ok: $('#f-o').value, all: $('#f-a').checked });
+  const rng = { from: f.from || '', to: f.to || '' }; rangePicker($('#f-range'), rng, () => pageUsage(0, { ...cur() }));
+  const cur = () => ({ from: rng.from, to: rng.to, user: $('#f-u').value.trim(), task_id: $('#f-t').value, ok: $('#f-o').value, all: $('#f-a').checked });
   view.querySelectorAll('[data-err]').forEach((bt) => (bt.onclick = () => { const x = r.rows[bt.dataset.err];
     openModal({ title: 'A hiba oka', html: `<p class="muted">${when(x.ts)} · ${esc(x.task_id)} · ${esc(x.provider_id || '–')}${x.model ? ' / ' + esc(x.model) : ''} · HTTP ${x.http_status || '–'}</p><pre style="white-space:pre-wrap;word-break:break-word">${esc(x.error_class || 'ismeretlen hiba')}</pre><div class="row modal-f"><button data-close>Bezár</button></div>` }); }));
   $('#f-go').onclick = () => pageUsage(0, cur());
