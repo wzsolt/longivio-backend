@@ -5,6 +5,16 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const view = $('#view');
 let HUF = 360;
 
+
+// Felhasználói azonosítók: az admin által adott név jelenik meg mindenhol az ID helyett; kattintásra modalban szerkeszthető.
+let PN = {};
+async function loadNames() { PN = await api('/principal-names').catch(() => ({})); }
+const who = (id, n = 8) => id ? `<a href="#" class="pid" data-pid="${esc(id)}" title="${esc(id)}">${PN[id] ? esc(PN[id]) : `<code>${esc(id.slice(0, n))}</code>`}</a>` : '<span class="muted">–</span>';
+function bindNames(root, refresh) {
+  root.addEventListener('click', (e) => { const a = e.target.closest('a.pid'); if (!a) return; e.preventDefault(); const id = a.dataset.pid;
+    openModal({ title: 'Felhasználó neve', html: `<p class="muted">Azonosító: <code>${esc(id)}</code>. A név csak az adminban látszik, az ID helyett jelenik meg mindenhol. Üresen hagyva a név törlődik.</p><label>Név <input class="pn" maxlength="60" value="${esc(PN[id] || '')}" style="width:100%"></label><div class="row modal-f"><button class="primary" data-a="save">Mentés</button><button data-close>Mégse</button></div>`,
+      onMount: (mb, { close, clean }) => { const inp = $('.pn', mb); inp.focus(); const save = () => act(async () => { await api('/principal-names/' + encodeURIComponent(id), { method: 'PUT', body: { name: inp.value } }); clean(); close(); await loadNames(); refresh(); }); mb.addEventListener('click', (ev) => { if (ev.target.dataset?.a === 'save') save(); }); inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') save(); }); } }); });
+}
 let lastWrite = null;   // az utolsó író kérés: ebből adja az act() a műveletnek megfelelő visszajelzést
 async function api(path, opts = {}) {
   if (opts.method && opts.method !== 'GET') lastWrite = { method: opts.method, path, body: opts.body || {} };
@@ -212,7 +222,7 @@ async function pageOverview(days = 30) {
       <div><h2>Feladatok szerint</h2><div class="panel scroll"><table><tr><th>Feladat</th><th class="n">Kérés</th><th class="n">Költség</th></tr>
         ${o.by_task.map((r) => `<tr><td>${esc(r.task_id)}</td><td class="n">${r.requests}</td><td class="n">${money(r.cost_micro)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">–</td></tr>'}</table></div></div>
       <div><h2>Legtöbbet használók (álnév)</h2><div class="panel scroll"><table><tr><th>Azonosító</th><th>Csomag</th><th class="n">Kérés</th><th class="n">Token</th><th class="n">Költség</th></tr>
-        ${o.top_users.map((r) => `<tr><td><code>${esc((r.principal_id || '').slice(0, 10))}…</code></td><td>${esc(r.plan_id)}</td><td class="n">${r.requests}</td><td class="n">${fmt.format(r.tokens)}</td><td class="n">${money(r.cost_micro)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">–</td></tr>'}</table></div></div>
+        ${o.top_users.map((r) => `<tr><td>${who(r.principal_id, 10)}</td><td>${esc(r.plan_id)}</td><td class="n">${r.requests}</td><td class="n">${fmt.format(r.tokens)}</td><td class="n">${money(r.cost_micro)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">–</td></tr>'}</table></div></div>
       <div><h2>Hibák</h2><div class="panel scroll"><table><tr><th>Típus</th><th class="n">Db</th></tr>
         ${o.errors.map((r) => `<tr><td>${esc(r.error_class || 'ismeretlen')}</td><td class="n">${r.n}</td></tr>`).join('') || '<tr><td colspan="2" class="muted">Nincs hiba.</td></tr>'}</table></div></div>
     </div>
@@ -389,7 +399,7 @@ async function pageUsage(offset = 0, f = {}) {
       <label><input type="checkbox" class="switch" id="f-a" ${f.all ? 'checked' : ''}> minden próbálkozás</label><button id="f-go">Szűrés</button></div>
     <p class="muted">${fmt.format(r.total)} sor. Tartalom (prompt, válasz) nincs naplózva; a felhasználó csak álnévvel szerepel.</p>
     <div class="panel scroll"><table><tr><th>Idő</th><th>Felhasználó</th><th>Csomag</th><th>Feladat</th><th>Szolgáltató / modell</th><th>Eredmény</th><th class="n">Token be/ki</th><th class="n">Költség</th><th class="n">Válaszidő</th></tr>
-    ${r.rows.map((x) => `<tr><td>${when(x.ts)}</td><td><code>${esc((x.principal_id || '').slice(0, 8))}</code></td><td>${esc(x.plan_id)}</td><td>${esc(x.task_id)}</td><td>${esc(x.provider_id)} / ${esc(x.model)}</td>
+    ${r.rows.map((x) => `<tr><td>${when(x.ts)}</td><td>${who(x.principal_id)}</td><td>${esc(x.plan_id)}</td><td>${esc(x.task_id)}</td><td>${esc(x.provider_id)} / ${esc(x.model)}</td>
       <td>${x.ok ? '<span class="badge ok">ok</span>' : `<span class="badge bad">${esc(x.error_class || 'hiba')}</span>`}</td><td class="n">${x.in_tokens} / ${x.out_tokens}</td><td class="n">${money(x.cost_usd_micro)}</td><td class="n">${x.latency_ms} ms</td></tr>`).join('') || '<tr><td colspan="9" class="muted">Nincs találat.</td></tr>'}</table></div>
     <div class="row"><button id="pv" ${offset === 0 ? 'disabled' : ''}>← Újabbak</button><button id="nx" ${offset + 50 >= r.total ? 'disabled' : ''}>Régebbiek →</button></div>`;
   $('#f-t').value = f.task_id || ''; $('#f-o').value = f.ok || '';
@@ -705,9 +715,11 @@ async function pageCompare() {
   });
 }
 
+bindNames(view, () => route());
 const routes = { compare: pageCompare, models: pageModels, tasks: pageTasks, '': pageOverview, providers: pageProviders, routes: pageTasks, limits: pageLimits, usage: () => pageUsage(), recipes: () => pageRecipes(), images: () => pageImages(), settings: pageSettings, audit: pageAudit };
 async function route() {
   const key = location.hash.replace(/^#\//, '');
+  await loadNames();
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#/' + key));
   $('#nav').classList.remove('open');
   if (key === 'audit') await api('/alerts/seen', { method: 'POST' }).catch(() => {});

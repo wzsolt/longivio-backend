@@ -334,6 +334,17 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
     }
 
     // --- Felhasználók (álnevek) és kredit ---
+    if (path === '/principal-names' && method === 'GET') {
+      const r = (await db.prepare('SELECT principal_id, name FROM principal_names').all<{ principal_id: string; name: string }>()).results;
+      return json(Object.fromEntries(r.map((x) => [x.principal_id, x.name])));
+    }
+    if (seg[0] === 'principal-names' && seg[1] && method === 'PUT') {
+      const name = String(body.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (!name) await db.prepare('DELETE FROM principal_names WHERE principal_id = ?').bind(seg[1]).run();
+      else await db.prepare('INSERT INTO principal_names (principal_id, name, updated_at) VALUES (?, ?, ?) ON CONFLICT(principal_id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at').bind(seg[1], name, Date.now()).run();
+      await audit(env, who, 'principal.name', { principal: seg[1].slice(0, 8), set: !!name });
+      return json({ ok: true });
+    }
     if (path === '/principals' && method === 'GET') {
       return json((await db.prepare('SELECT * FROM principals ORDER BY last_seen DESC LIMIT 200').all()).results);
     }

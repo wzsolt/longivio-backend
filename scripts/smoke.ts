@@ -286,6 +286,8 @@ try {
   assert.equal((await A('/images/restore', 'POST', { all: true })).status, 200); assert.equal((await A('/images')).j.hidden.length, 0);
   assert.equal((await A('/images/compare', 'DELETE')).status, 200); assert.equal((await A('/images')).j.compare.length, 0);
   await A('/settings', 'PUT', { image_model: '@cf/black-forest-labs/flux-2-klein-4b' });
+  assert.equal((await A('/principal-names/abc123', 'PUT', { name: '  Dóra  telefonja ' })).status, 200); assert.equal((await A('/principal-names')).j.abc123, 'Dóra telefonja');
+  await A('/principal-names/abc123', 'PUT', { name: '' }); assert.equal((await A('/principal-names')).j.abc123, undefined);
   await A('/settings', 'PUT', { recipe_image_enabled: '0' });
   assert.equal((await IM('u30', 'pro_monthly', 'Teszt étel', ['liszt'])).status, 503, 'újra kikapcsolva');
 
