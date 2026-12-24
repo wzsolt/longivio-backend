@@ -397,10 +397,11 @@ async function pageUsage(offset = 0, f = {}) {
       <label>Feladat <select id="f-t"><option value="">mind</option><option>recipe_generate</option><option>menu_chat</option><option>import_cleanup</option></select></label>
       <label>Eredmény <select id="f-o"><option value="">mind</option><option value="1">sikeres</option><option value="0">sikertelen</option></select></label>
       <label><input type="checkbox" class="switch" id="f-a" ${f.all ? 'checked' : ''}> minden próbálkozás</label><button id="f-go">Szűrés</button></div>
-    <p class="muted">${fmt.format(r.total)} sor. Tartalom (prompt, válasz) nincs naplózva; a felhasználó csak álnévvel szerepel.</p>
-    <div class="panel scroll"><table><tr><th>Idő</th><th>Felhasználó</th><th>Csomag</th><th>Feladat</th><th>Szolgáltató / modell</th><th>Eredmény</th><th class="n">Token be/ki</th><th class="n">Költség</th><th class="n">Válaszidő</th></tr>
-    ${r.rows.map((x) => `<tr><td>${when(x.ts)}</td><td>${who(x.principal_id)}</td><td>${esc(x.plan_id)}</td><td>${esc(x.task_id)}</td><td>${esc(x.provider_id)} / ${esc(x.model)}</td>
-      <td>${x.ok ? '<span class="badge ok">ok</span>' : `<span class="badge bad">${esc(x.error_class || 'hiba')}</span>`}</td><td class="n">${x.in_tokens} / ${x.out_tokens}</td><td class="n">${money(x.cost_usd_micro)}</td><td class="n">${x.latency_ms} ms</td></tr>`).join('') || '<tr><td colspan="9" class="muted">Nincs találat.</td></tr>'}</table></div>
+    <p class="muted">${fmt.format(r.total)} sor. Tartalom (prompt, válasz) nincs naplózva; a felhasználó csak álnévvel szerepel. A költség (USD) az adott szolgáltatói hívásé; a forint érték és a token-szám a költségre víve tooltipben látszik. Összesen a mutatott 50 sorra: ${usdTxt(r.rows.reduce((a, x) => a + (x.cost_usd_micro || 0), 0))}.</p>
+    <div class="panel scroll"><table><tr><th>Idő</th><th>Felhasználó</th><th>Feladat</th><th>Szolgáltató / modell</th><th class="n">Költség</th><th>Eredmény</th><th class="n">Válaszidő</th></tr>
+    ${r.rows.map((x) => `<tr><td style="white-space:nowrap">${when(x.ts)}</td><td>${who(x.principal_id)}<div class="muted">${esc(x.plan_id || '')}</div></td><td>${esc(x.task_id)}</td><td>${esc(x.provider_id || '–')}${x.model ? ' / ' + esc(x.model) : ''}</td>
+      <td class="n" style="white-space:nowrap" title="${money(x.cost_usd_micro)} · token be/ki: ${x.in_tokens} / ${x.out_tokens}"><strong>${x.cost_usd_micro ? usdTxt(x.cost_usd_micro) : '–'}</strong></td>
+      <td>${x.ok ? '<span class="badge ok">ok</span>' : `<span class="badge bad" title="${esc(x.error_class || '')}">${esc((x.error_class || 'hiba').slice(0, 40))}</span>`}</td><td class="n" style="white-space:nowrap">${x.latency_ms} ms</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Nincs találat.</td></tr>'}</table></div>
     <div class="row"><button id="pv" ${offset === 0 ? 'disabled' : ''}>← Újabbak</button><button id="nx" ${offset + 50 >= r.total ? 'disabled' : ''}>Régebbiek →</button></div>`;
   $('#f-t').value = f.task_id || ''; $('#f-o').value = f.ok || '';
   const cur = () => ({ days: $('#f-d').value, task_id: $('#f-t').value, ok: $('#f-o').value, all: $('#f-a').checked });
