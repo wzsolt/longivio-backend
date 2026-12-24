@@ -32,6 +32,18 @@ function rangePicker(host, state, onChange) {
       bar.addEventListener('click', (e) => { const p = e.target.dataset?.p; if (p == null) return; if (p === 'clear') { state.from = ''; state.to = ''; inst.clear(); inst.close(); onChange(); } else { const [a, z] = RANGE_PRESETS[Number(p)][1](); inst.setDate([a, z], false); state.from = isoD(a); state.to = isoD(z); inst.close(); onChange(); } });
       inst.calendarContainer.append(bar); } });
 }
+
+// Közös lapozó: csak ikonos első / előző / következő / utolsó gombok és kb. 10 oldalszám közvetlen linkként.
+const PAGE_SIZE = 50;
+function pager(total, offset, size = PAGE_SIZE) {
+  const n = Math.max(1, Math.ceil(total / size)), p = Math.floor(offset / size);
+  if (n <= 1) return '';
+  const start = Math.min(Math.max(p - 4, 0), Math.max(n - 10, 0)), end = Math.min(start + 10, n);
+  const btn = (i, kind, label, off) => `<button type="button" class="icon-btn" data-pg="${i}" title="${label}" aria-label="${label}" ${off ? 'disabled' : ''}>${ic(kind)}</button>`;
+  let nums = ''; for (let i = start; i < end; i++) nums += `<button type="button" class="chip pg${i === p ? ' active' : ''}" data-pg="${i}" ${i === p ? 'aria-current="page"' : ''}>${i + 1}</button>`;
+  return `<div class="pager" data-size="${size}">${btn(0, 'angles-left', 'Első oldal', p === 0)}${btn(p - 1, 'angle-left', 'Előző oldal', p === 0)}${nums}${btn(p + 1, 'angle-right', 'Következő oldal', p >= n - 1)}${btn(n - 1, 'angles-right', 'Utolsó oldal', p >= n - 1)}<span class="muted">${p + 1} / ${n} oldal</span></div>`;
+}
+function bindPager(root, go, size = PAGE_SIZE) { root.querySelectorAll('.pager [data-pg]').forEach((b) => (b.onclick = () => { if (!b.disabled) go(Number(b.dataset.pg) * size); })); }
 let lastWrite = null;   // az utolsó író kérés: ebből adja az act() a műveletnek megfelelő visszajelzést
 async function api(path, opts = {}) {
   if (opts.method && opts.method !== 'GET') lastWrite = { method: opts.method, path, body: opts.body || {} };
@@ -422,14 +434,14 @@ async function pageUsage(offset = 0, f = {}) {
     <div class="panel scroll"><table><tr><th>Státusz</th><th>Idő</th><th>Felhasználó</th><th>Feladat</th><th>Szolgáltató / modell</th><th class="n">Költség</th><th class="n">Válaszidő</th></tr>
     ${r.rows.map((x, i) => `<tr><td>${x.ok ? '<span class="badge ok">ok</span>' : `<button class="badge bad" data-err="${i}" title="A hiba okának megnyitása">error</button>`}</td><td>${when(x.ts)}</td><td>${who(x.principal_id)}<div class="muted">${esc(x.plan_id || '')}</div></td><td>${esc(x.task_id)}</td><td>${esc(x.provider_id || '–')}${x.model ? ' / ' + esc(x.model) : ''}</td>
       <td class="n" style="white-space:nowrap" title="${money(x.cost_usd_micro)} · token be/ki: ${x.in_tokens} / ${x.out_tokens}"><strong>${x.cost_usd_micro ? usdTxt(x.cost_usd_micro) : '–'}</strong></td><td class="n" style="white-space:nowrap">${x.latency_ms} ms</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Nincs találat.</td></tr>'}</table></div>
-    <div class="row"><button id="pv" ${offset === 0 ? 'disabled' : ''}>← Újabbak</button><button id="nx" ${offset + 50 >= r.total ? 'disabled' : ''}>Régebbiek →</button></div>`;
+    ${pager(r.total, offset)}`;
   $('#f-t').value = f.task_id || ''; $('#f-o').value = f.ok || '';
   const rng = { from: f.from || '', to: f.to || '' }; rangePicker($('#f-range'), rng, () => pageUsage(0, { ...cur() }));
   const cur = () => ({ from: rng.from, to: rng.to, user: $('#f-u').value.trim(), task_id: $('#f-t').value, ok: $('#f-o').value, all: $('#f-a').checked });
   view.querySelectorAll('[data-err]').forEach((bt) => (bt.onclick = () => { const x = r.rows[bt.dataset.err];
     openModal({ title: 'A hiba oka', html: `<p class="muted">${when(x.ts)} · ${esc(x.task_id)} · ${esc(x.provider_id || '–')}${x.model ? ' / ' + esc(x.model) : ''} · HTTP ${x.http_status || '–'}</p><pre style="white-space:pre-wrap;word-break:break-word">${esc(x.error_class || 'ismeretlen hiba')}</pre><div class="row modal-f"><button data-close>Bezár</button></div>` }); }));
   $('#f-go').onclick = () => pageUsage(0, cur());
-  $('#pv').onclick = () => pageUsage(Math.max(0, offset - 50), cur()); $('#nx').onclick = () => pageUsage(offset + 50, cur());
+  bindPager(view, (o) => pageUsage(o, cur()));
 }
 
 // Egy recept teljes megjelenítése (a receptgyorsítótár és az összehasonlítás is ezt használja).
@@ -466,11 +478,11 @@ async function pageRecipes(offset = 0) {
     ${r.rows.map((x) => `<tr data-id="${x.id}"><td>${when(x.created_at)}</td><td><a href="#" data-open="${x.id}">${esc(x.title)}</a></td><td>${esc(txList('meal_types', x.meal_types))}</td><td class="n">${x.servings ?? '–'} / ${x.time_minutes ?? '–'}</td><td>${esc(txList('tags', x.tags))}</td><td>${esc(txList('allergens', x.allergen_groups))}</td>
       <td class="muted">${esc(Object.entries(JSON.parse(x.params_json)).filter(([, v]) => (Array.isArray(v) ? v.length : v)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join('/') : v}`).join('; '))}</td>
       <td>${esc(x.status)}</td><td class="act">${ib('approve', 'data-s="approved"', 'Jóváhagyás')} ${ib('hide', 'data-s="hidden"', 'Elrejtés')} ${ib('del', 'data-s="del"', 'Recept törlése')}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">Nincs a szűrésnek megfelelő recept.</td></tr>'}</table></div>
-    <div class="row"><button id="pv" ${offset === 0 ? 'disabled' : ''}>← Újabbak</button><button id="nx" ${offset + 50 >= r.total ? 'disabled' : ''}>Régebbiek →</button></div>`;
+    ${pager(r.total, offset)}`;
   view.querySelectorAll('[data-f]').forEach((el) => { el.value = rcF[el.dataset.f] || ''; if (el.tagName === 'SELECT') el.onchange = () => { rcF[el.dataset.f] = el.value; pageRecipes(0); }; else el.onkeydown = (ev) => { if (ev.key === 'Enter') $('#rf-go').click(); }; });
   $('#rf-go').onclick = () => { view.querySelectorAll('[data-f]').forEach((el) => { rcF[el.dataset.f] = el.value.trim(); }); pageRecipes(0); };
   $('#rf-clear').onclick = () => { rcF = {}; pageRecipes(0); };
-  $('#pv').onclick = () => pageRecipes(Math.max(0, offset - 50)); $('#nx').onclick = () => pageRecipes(offset + 50);
+  bindPager(view, (o) => pageRecipes(o));
   view.querySelectorAll('tr[data-id]').forEach((tr) => tr.addEventListener('click', async (e) => {
     if (e.target.dataset?.open) {
       e.preventDefault();
