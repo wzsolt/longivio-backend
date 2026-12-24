@@ -14,6 +14,7 @@ export interface ChatInput {
   my_recipes: { id: string; title: string; meal_types: string[]; tags: string[]; time_minutes?: number }[];
   params: Record<string, unknown>;
   focus?: { day: string; meal?: string };
+  memory?: string;        // a felhasználó emlékeztetője (csak a kérés idejéig él, nem naplózzuk és nem tároljuk)
   user_texts: string[];   // a témakorlát bemeneti szűrőjéhez
 }
 
@@ -57,20 +58,21 @@ export function parseChat(body: any): ChatInput | { error: string } {
   if (body?.fill_all === true) params.fill_all = true;
   const f = body?.focus;
   const focus = f && DAY.test(String(f.day)) ? { day: String(f.day), ...(CHAT_MEALS.includes(String(f.meal)) ? { meal: String(f.meal) } : {}) } : undefined;
-  const user_texts = [...messages.map((m: any) => m.content), String(params.notes ?? ''), ...((params.avoid_ingredients as string[]) ?? []), ...((params.prefer_ingredients as string[]) ?? [])];
-  return { language, messages, week: { days }, my_recipes: myAll, required_ids, params, ...(focus ? { focus } : {}), user_texts };
+  const memory = clip(body?.context?.memory?.summary, 1200);
+  const user_texts = [...messages.map((m: any) => m.content), memory, String(params.notes ?? ''), ...((params.avoid_ingredients as string[]) ?? []), ...((params.prefer_ingredients as string[]) ?? [])];
+  return { language, messages, week: { days }, my_recipes: myAll, required_ids, params, ...(focus ? { focus } : {}), ...(memory ? { memory } : {}), user_texts };
 }
 
 /** A modellnek szóló bemenet (JSON-szöveg). */
 export function chatUserJson(i: ChatInput): string {
-  return JSON.stringify({ language: i.language, params: i.params, ...(i.focus ? { focus: i.focus } : {}), messages: i.messages, week: i.week, my_recipes: i.my_recipes, ...(i.required_ids.length ? { required_recipe_ids: i.required_ids } : {}) });
+  return JSON.stringify({ language: i.language, params: i.params, ...(i.focus ? { focus: i.focus } : {}), ...(i.memory ? { memory: i.memory } : {}), messages: i.messages, week: i.week, my_recipes: i.my_recipes, ...(i.required_ids.length ? { required_recipe_ids: i.required_ids } : {}) });
 }
 
 /**
  * A modell válaszának szerveroldali szűrése: a szabályt sértő új recept és a rá hivatkozó művelet kiesik,
  * a nem létező nap, saját recept vagy új recept hivatkozású művelet is. A menüt a szerver soha nem módosítja, csak javaslatot ad.
  */
-export function finalizeChat(data: any, i: ChatInput): { reply: string; recipes: any[]; menu_actions: any[]; dropped: number; missing_required: string[] } {
+export function finalizeChat(data: any, i: ChatInput): { reply: string; recipes: any[]; menu_actions: any[]; dropped: number; missing_required: string[]; memory_suggestions?: { text: string }[] } {
   let dropped = 0;
   const days = new Set(i.week.days.map((d) => d.date));
   const own = new Set(i.my_recipes.map((r) => r.id));
@@ -100,5 +102,6 @@ export function finalizeChat(data: any, i: ChatInput): { reply: string; recipes:
   const used = new Set(final.filter((a) => a.recipe?.own_id).map((a) => a.recipe.own_id));
   const title = new Map(i.my_recipes.map((r) => [r.id, r.title.toLowerCase()]));
   const missing_required = i.required_ids.filter((id) => !used.has(id) && !inWeek.has(title.get(id) ?? '\u0000'));
-  return { reply: String(data?.reply ?? ''), recipes, menu_actions: final, dropped, missing_required };
+  const memory_suggestions = (Array.isArray(data?.memory_suggestions) ? data.memory_suggestions : []).slice(0, 3).map((m: any) => ({ text: clip(m?.text, 160) })).filter((m: any) => m.text);
+  return { reply: String(data?.reply ?? ''), recipes, menu_actions: final, dropped, missing_required, ...(memory_suggestions.length ? { memory_suggestions } : {}) };
 }

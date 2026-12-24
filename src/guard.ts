@@ -138,7 +138,9 @@ export function checkOutput(taskId: string, data: any): GuardResult {
       own_id: clip(a?.own_id, 40) || undefined, new_ref: clip(a?.new_ref, 12) || undefined,
     })).filter((a: any) => a.action && a.day && a.meal);
     if (!reply && !recipes.length && !actions.length) return { ok: false };
-    return { ok: true, data: { on_topic: true, reply, recipes, menu_actions: actions } };
+    const memory_suggestions = (Array.isArray(data.memory_suggestions) ? data.memory_suggestions : []).slice(0, 3)
+      .map((m: any) => clip(m?.text, 160)).filter((t: string) => t && !looksLikeCode(t)).map((text: string) => ({ text }));
+    return { ok: true, data: { on_topic: true, reply, recipes, menu_actions: actions, ...(memory_suggestions.length ? { memory_suggestions } : {}) } };
   }
   return { ok: true, data };   // import_cleanup: csak a szabályok és a séma védik
 }
