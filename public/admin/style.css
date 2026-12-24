@@ -200,3 +200,5 @@ td.act .icon-btn{margin-left:2px}
 .panel.inner{background:rgba(255,255,255,.03);margin:10px 0}
 .bad-txt{color:var(--bad)}
 .pid{text-decoration:none;border-bottom:1px dotted var(--muted)}
+.nb{white-space:nowrap}
+button.badge{cursor:pointer;font:inherit;font-size:12px}

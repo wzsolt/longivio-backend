@@ -363,7 +363,10 @@ export async function handleAdmin(req: Request, env: Env, url: URL, fetchFn?: Fe
     if (path === '/usage' && method === 'GET') {
       const q = url.searchParams;
       const days = Math.min(parseInt(q.get('days') ?? '7', 10) || 7, 365);
-      const where = ['ts >= ?']; const args: unknown[] = [Date.now() - days * 86400000];
+      const where = ['ts >= ?']; const args: unknown[] = [Number(q.get('from_ms')) || Date.now() - days * 86400000];
+      if (Number(q.get('to_ms'))) { where.push('ts < ?'); args.push(Number(q.get('to_ms'))); }
+      const u = (q.get('user') ?? '').trim().slice(0, 60);
+      if (u) { where.push('(principal_id LIKE ? OR principal_id IN (SELECT principal_id FROM principal_names WHERE name LIKE ?))'); args.push(u + '%', '%' + u + '%'); }
       if (q.get('final') !== '0') where.push('final = 1');
       for (const k of ['task_id', 'provider_id', 'plan_id', 'principal_id'] as const) if (q.get(k)) { where.push(`${k} = ?`); args.push(q.get(k)); }
       if (q.get('ok')) { where.push('ok = ?'); args.push(q.get('ok') === '1' ? 1 : 0); }
